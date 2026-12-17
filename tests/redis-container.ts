@@ -3,11 +3,13 @@ import { GenericContainer, Wait, type StartedTestContainer } from "testcontainer
 /**
  * A throwaway Valkey per test file. Same image and same policy as the dev
  * compose: `noeviction`, because a queue must not lose items to memory
- * pressure.
+ * pressure. `TEST_REDIS_IMAGE` swaps the server (CI also runs `redis:7.2`).
  */
 export async function startTestRedis(): Promise<{ url: string; stop: () => Promise<void> }> {
-  const container: StartedTestContainer = await new GenericContainer("valkey/valkey:8-alpine")
-    .withCommand(["valkey-server", "--maxmemory-policy", "noeviction"])
+  const image = process.env.TEST_REDIS_IMAGE ?? "valkey/valkey:8-alpine";
+  const server = image.startsWith("redis") ? "redis-server" : "valkey-server";
+  const container: StartedTestContainer = await new GenericContainer(image)
+    .withCommand([server, "--maxmemory-policy", "noeviction"])
     .withExposedPorts(6379)
     .withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/))
     .start();
