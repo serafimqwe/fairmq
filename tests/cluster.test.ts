@@ -209,6 +209,7 @@ describe("the queue on a cluster", () => {
     expect(await q.retryDropped("a")).toBe(true);
     await q.pause("g");
     expect(await q.claim(1)).toEqual([]);
+    expect(await q.groupStats("g")).toMatchObject({ awaiting: 1, paused: true });
     expect(await q.resume("g")).toBe(true);
     await q.pauseAll();
     expect(await q.claim(1)).toEqual([]);

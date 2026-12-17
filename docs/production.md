@@ -283,6 +283,11 @@ behind and whether they wait for a worker (`ready`), for their rate
 keep aging, so a long pause trips this alert by design; export
 `stats().paused` and `pausedAll` next to it so the alert says why.
 
+To drill into one of those groups, `queue.groupStats(group)` gives its
+`oldestWaitMs`, its `awaiting` count and whether it or the queue is paused.
+It reads at most 1,000 subgroups (under 1 ms of Valkey time), so call it on
+demand for a suspect group, not in a loop over every group.
+
 ### Emergency brake and circuit breaker
 
 When the service behind a group is down, every item of the group would
