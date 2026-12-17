@@ -17,6 +17,7 @@ export {
   type GroupedRedis,
   type GroupRate,
   type GroupWaiting,
+  type GroupWaitingState,
 } from "./queue.js";
 export {
   combineHooks,
