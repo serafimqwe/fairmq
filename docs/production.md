@@ -73,7 +73,8 @@ scripts are valid in a cluster. But the client (`defineGroupedCommands`,
 `startGroupedWorker`) is tested only with ioredis's `Redis`, not with
 `Cluster`: **in this beta, use an instance without cluster mode** (primary +
 replicas). Different queues can go to different instances if one can't
-keep up.
+keep up, and one queue that outgrows a core can be split across several
+([sharding](#sharding-a-queue-across-names)).
 
 ## 2. Connections
 
@@ -249,6 +250,116 @@ derivative. For latency, record the worker's `onSettled` hook: `waitMs` (time
 ready in the queue, on Valkey's clock) and `runMs` (handler duration) per
 `outcome`.
 
+## Sharding a queue across names
+
+Every key of a queue shares one hash tag (`gq:{<name>}:`), and every
+operation is a Lua script, which Valkey runs on its single main thread. So
+one queue is served by **one Valkey core**, however many workers you add.
+The measured ceiling is in the README, under
+[Ceiling of one queue](../README.md#ceiling-of-one-queue). Past it, split
+the logical queue into N queues with their own names: `replies-0` …
+`replies-3`.
+
+**The shards must live on different Valkey instances.** All the queues of
+one instance share that instance's main thread, so four shards on one
+instance still fit in one core. One instance per shard (each one a primary
+with its replica, `noeviction`, and the rest of section 1), or, after the
+cluster client ([#30](https://github.com/serafimqwe/fairqueue/issues/30)),
+one cluster: each name has its own hash tag, so the shards already fall in
+different slots, and sharding across names is the path to cluster mode.
+
+### A group stays in one shard
+
+Pick the shard from a **stable** hash of the group, never at random or round
+robin. Then everything the queue promises per group still holds: the
+group's rate, the order of each `sub` (a `sub` belongs to one group), and
+`add`'s idempotency by `id` (the same item always reaches the same shard).
+The hash must give the same answer in every process and every deploy, so
+not one seeded per process; FNV-1a is enough:
+
+```ts
+/** FNV-1a: the same group lands in the same shard in every process and deploy. */
+export function shardOf(group: string, shards: number): number {
+  let hash = 0x811c9dc5;
+  for (const byte of Buffer.from(group)) {
+    hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  }
+  return hash % shards;
+}
+
+// One Valkey instance per shard; N is urls.length.
+const urls = [process.env.VALKEY_0_URL!, process.env.VALKEY_1_URL!, process.env.VALKEY_2_URL!];
+const shards = await Promise.all(
+  urls.map(async (url, i) => {
+    const redis = defineGroupedCommands(new Redis(url));
+    await loadGroupedScripts(redis);
+    return new GroupedQueue(redis, {
+      name: `replies-${i}`,
+      ordered: true,
+      ratePerSecond: 80,
+      burst: 2,
+      leaseMs: 30_000,
+    });
+  }),
+);
+const repliesFor = (group: string) => shards[shardOf(group, shards.length)];
+
+await repliesFor(phoneId).add({ id: message.id, group: phoneId, sub: conversationId, payload });
+```
+
+fairqueue doesn't ship this helper: the hash, N and where each shard lives
+are your deployment's choices.
+
+### Workers
+
+A worker serves one queue. Either run one set of processes per shard, sized
+for that shard's load, or have every process start one worker per shard,
+each with its own blocking connection to that shard's instance:
+
+```ts
+const workers = shards.map((queue, i) =>
+  startGroupedWorker({
+    queue,
+    blocking: new Redis(urls[i], { maxRetriesPerRequest: null }),
+    concurrency: 10,
+    handler,
+  }),
+);
+// on SIGTERM: await Promise.all(workers.map((w) => w.stop()));
+```
+
+With one worker per shard in every process, a process's concurrency is the
+sum of its workers', and its connections are one command connection plus one
+blocking connection per shard. Check `maxclients` on each instance.
+
+### What it costs
+
+- **Fairness holds within a shard, not across shards.** Rotation is between
+  the groups of one shard. A busy shard's groups wait for each other while a
+  quiet shard's workers sit idle, unless every process also works the busy
+  shard. A hash spreads groups evenly by count, not by load: one huge group
+  fills its shard alone.
+- **Rates hold per group, as before**, because a group is in one shard.
+  Call `setGroupRate`, `groupRate` and `clearGroupRate` on that shard:
+  `repliesFor(phone).setGroupRate(phone, rate)`.
+- **`splitBudget` doesn't change.** It splits a group's outside limit
+  between logical queues (replies and campaign on one phone number). Each
+  slice goes to the shard of that group in each logical queue; don't divide
+  it by N, since the group is only in one of them.
+- **`stats()`, `groupsWaiting()`, `get()` and `list()` are per shard.** Sum
+  `awaiting`, `deferred`, `inflight`, `groups` and the counters; take the
+  largest `oldestAwaitingMs`; merge the `groupsWaiting(n)` lists, longest
+  wait first, and keep `n`. `get(id)` needs the shard, so the group, or a
+  look in every shard.
+- **Changing N moves groups.** With a new N, most groups map to another
+  shard, and a group with items in both runs at up to twice its rate, can
+  run a `sub` out of order, and loses `add`'s deduplication across the two.
+  For an ordered queue, stop producing, wait until every old shard is empty
+  (`awaiting`, `deferred` and `inflight` at 0), then produce with the new N.
+  For an unordered queue, if a brief double rate is acceptable, produce with
+  the new N and keep workers on the old shards until they are empty. Pick N
+  with headroom so it rarely changes.
+
 ## Short checklist
 
 - [ ] `maxmemory-policy noeviction`, instance dedicated to queues
@@ -264,3 +375,4 @@ ready in the queue, on Valkey's clock) and `runMs` (handler duration) per
 - [ ] Store the item on the last attempt, if it must not disappear
 - [ ] `stats()` exported, alerts on delay and on `dropped`
 - [ ] TLS and password on Valkey; ids in the payload, not personal data
+- [ ] If one queue is past its ceiling: shards on separate instances, picked by a stable hash of the group

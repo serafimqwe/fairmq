@@ -145,5 +145,10 @@ The integration is ready when all six steps hold and every item of the
   burst" in the README).
 - **Debugging a stuck item** without reading keys by hand: `queue.get(id)`
   and `queue.list(state, { cursor, limit })`.
+- **One queue is not fast enough** (it runs on one Valkey core, ~58k
+  items/s on a laptop: "Ceiling of one queue" in the README): split it into
+  N names on separate instances, the shard picked by a stable hash of the
+  group. "Sharding a queue across names" in
+  [docs/production.md](docs/production.md).
 - **What does not exist yet** (DLQ, `pause`, cluster, priority, cron):
   "What the queue covers" and "Status" in the README.

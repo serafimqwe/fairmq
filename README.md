@@ -380,6 +380,37 @@ claim's fixed cost is paid per item. #28 cut three commands per item, about
 at the right time is one more round trip than waking every 100 ms. The raw
 results are in `bench/results/` (`before-*.json`, `after-*.json`).
 
+### Ceiling of one queue
+
+All of a queue's keys share one hash tag and every operation is a Lua script, so one queue runs on
+one Valkey core however many workers it has. `pnpm bench --sweep-workers` adds worker processes
+(64 slots each) to `drain-unordered` until the median throughput grows less than 5% over the best
+step so far.
+
+**Laptop placeholder**, until the reference runner (#7) measures it: M5 Pro, Valkey 8 in Docker
+with other containers running, no pinning, no calibration baseline, 5 rounds per step, median
+(min–max). [Raw results](bench/results/2026-12-17-a8005cb/).
+
+| Worker processes × 64 | items/s             | Gain | Valkey CPU, % of one core |
+| --------------------- | ------------------- | ---- | ------------------------- |
+| 1                     | 28.2k (27.5k–29.7k) | —    | 58%                       |
+| 2                     | 41.1k (38.1k–43.0k) | +46% | 81%                       |
+| **4**                 | 57.9k (52.7k–61.7k) | +41% | 92%                       |
+| 6                     | 53.9k (51.3k–61.3k) | −7%  | 95%                       |
+
+The ceiling here is about **58k items/s**, with Valkey's core at 92–95%: the server, not the
+workers, is the limit. The spread is wide (other containers shared the laptop), and the
+authoritative number comes from the reference runner:
+
+```bash
+BENCH_MACHINE=homelab-vm BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml \
+  run --rm bench --drivers fairqueue --workloads drain-unordered \
+  --sweep-workers 1,2,4,6,8,12,16,24 --rounds 5
+```
+
+Past the ceiling, split the queue into several names on separate Valkey instances, a group always
+in the same one: [Sharding a queue across names](docs/production.md#sharding-a-queue-across-names).
+
 ### Producing in bulk: `addMany`
 
 `addMany` runs one script per chunk: `TIME` is read once and `wake` touched

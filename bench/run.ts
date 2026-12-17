@@ -3,6 +3,7 @@
  * `results/<date>-<sha>/` (env.json, one JSON per run, summary.md). See README.md.
  *   pnpm bench [--drivers a,b] [--workloads a,b] [--rounds 5] [--scale 1] [--full] [--out dir]
  *              [--skip-calibration] [--force] [--update-baseline] [--valkey-container name]
+ *              [--sweep-workers 1,2,4,8]
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -19,6 +20,8 @@ import {
   writeBaseline,
 } from "./lib/calibration.js";
 import type { Calibration, CalibrationSource } from "./lib/calibration.js";
+import { ceilingMarkdown, parseSweep, sweepWorkers } from "./lib/ceiling.js";
+import type { Ceiling } from "./lib/ceiling.js";
 import { gitInfo, sessionEnv, valkeyInfo } from "./lib/env.js";
 import { pin, pinningFromEnv } from "./lib/pinning.js";
 import { runSession } from "./lib/session.js";
@@ -39,6 +42,7 @@ const { values } = parseArgs({
     force: { type: "boolean", default: false },
     "update-baseline": { type: "boolean", default: false },
     "valkey-container": { type: "string", default: process.env.BENCH_VALKEY_CONTAINER },
+    "sweep-workers": { type: "string" },
   },
 });
 
@@ -60,6 +64,13 @@ if (unknown.length > 0) {
 }
 const workloads = only.length > 0 ? allWorkloads.filter(selected) : allWorkloads;
 const drivers = await Promise.all(list(values.drivers).map(loadDriver));
+const sweep = values["sweep-workers"] === undefined ? null : parseSweep(values["sweep-workers"]);
+if (
+  sweep &&
+  (drivers.length !== 1 || workloads.length !== 1 || workloads[0].workers.processes < 1)
+) {
+  throw new Error("--sweep-workers needs one driver and one workload that has workers");
+}
 
 const git = gitInfo();
 const admin = new Redis(values.url);
@@ -96,30 +107,51 @@ const env = await sessionEnv({
     full: values.full,
     workloads: workloads.map((w) => w.key),
     url: values.url,
+    sweepWorkers: sweep,
   },
 });
 const writeEnv = () => writeFileSync(path.join(outDir, "env.json"), json(env));
 writeEnv();
 console.log(`session → ${outDir}`);
 
-const results = await runSession({
-  drivers,
-  workloads,
-  rounds,
-  catalog: allWorkloads,
-  ctx: { url: values.url, admin, scale, workerCpus: pinning.workers ?? undefined },
-  onResult: (result) => {
-    if (result.supported) {
-      pinning.applied.workers = result.workers.pinned;
-    }
-    const file = `${result.workload}.${result.driver}.r${result.round}.json`;
-    writeFileSync(path.join(outDir, "runs", file), json(result));
-    console.log(line(result));
-  },
-});
+const ctx = { url: values.url, admin, scale, workerCpus: pinning.workers ?? undefined };
+const onResult = (result: RunResult) => {
+  if (result.supported) {
+    pinning.applied.workers = result.workers.pinned;
+  }
+  const file = `${result.workload}.${result.driver}.r${result.round}.json`;
+  writeFileSync(path.join(outDir, "runs", file), json(result));
+  console.log(line(result));
+};
+const results: Array<RunResult> = [];
+let ceiling: Ceiling | null = null;
+if (sweep) {
+  ceiling = await sweepWorkers({
+    workload: workloads[0],
+    driver: drivers[0].name,
+    processes: sweep,
+    runStep: async (w) => {
+      const step = await runSession({
+        drivers,
+        workloads: [w],
+        rounds,
+        catalog: allWorkloads,
+        ctx,
+        onResult,
+      });
+      results.push(...step);
+      return step;
+    },
+  });
+  writeFileSync(path.join(outDir, "ceiling.json"), json(ceiling));
+} else {
+  results.push(
+    ...(await runSession({ drivers, workloads, rounds, catalog: allWorkloads, ctx, onResult })),
+  );
+}
 writeEnv();
 
-const summary = summaryMarkdown(results);
+const summary = summaryMarkdown(results) + (ceiling ? `\n${ceilingMarkdown(ceiling)}` : "");
 const uncalibrated = calibration.status === "uncalibrated" ? " (uncalibrated)" : "";
 writeFileSync(
   path.join(outDir, "summary.md"),
