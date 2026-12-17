@@ -21,7 +21,8 @@
   "files": [
     "dist",
     "src",
-    "docs",
+    "docs/production.md",
+    "docs/hosting.md",
     "AGENTS.md",
     "CHANGELOG.md"
   ],
@@ -40,7 +41,9 @@
     "example": "tsx",
     "bench": "tsx bench/load.ts",
     "lua": "tsx tools/build-lua.ts",
-    "lua:check": "tsx tools/build-lua.ts --check"
+    "lua:check": "tsx tools/build-lua.ts --check",
+    "docs:dev": "pnpm --filter fairqueue-docs dev",
+    "docs:build": "pnpm --filter fairqueue-docs build"
   },
   "devDependencies": {
     "@types/luaparse": "^0.2.13",
