@@ -85,6 +85,29 @@ export interface GroupedQueueStats {
   counters: GroupedCounters;
 }
 
+/** `awaiting`: ready to claim; `deferred`: ready at `readyAt`, later; `inflight`: claimed, under a lease. */
+export type GroupedItemState = "awaiting" | "deferred" | "inflight";
+
+/** An item as `get` and `list` see it; without the owner token, which would let the caller `ack` it. */
+export interface GroupedItemInfo extends Omit<GroupedItem, "token"> {
+  state: GroupedItemState;
+  /** When the lease of an in-flight item ends and `reap` may return it; `null` otherwise. */
+  leaseEndsAt: number | null;
+}
+
+export interface GroupedListOptions {
+  /** The `cursor` of the previous page; absent = from the start. */
+  cursor?: string | null;
+  /** Items per page: default 100, at most 1000. */
+  limit?: number;
+}
+
+/** A page of `list`: `cursor` is `null` when there are no more items. */
+export interface GroupedItemPage {
+  items: Array<GroupedItemInfo>;
+  cursor: string | null;
+}
+
 type ScriptList = Array<string | number>;
 
 export interface GroupedRedis extends Redis {
@@ -98,6 +121,8 @@ export interface GroupedRedis extends Redis {
   gqReap(prefix: string, ...args: Array<string>): Promise<number>;
   gqSetRate(prefix: string, ...args: Array<string>): Promise<number>;
   gqStats(prefix: string): Promise<Array<number>>;
+  gqGetItem(prefix: string, ...args: Array<string>): Promise<Array<string>>;
+  gqListItems(prefix: string, ...args: Array<string>): Promise<Array<string>>;
 }
 
 type ScriptName = keyof typeof SCRIPTS;
@@ -349,6 +374,37 @@ export class GroupedQueue {
     };
   }
 
+  /** The item and its state, read in one script against the server's clock; `null` = not in the queue. */
+  async get(id: string): Promise<GroupedItemInfo | null> {
+    const fields = await this.redis.gqGetItem(this.prefix, ...scriptArgv("getItem", { id }));
+    return toItemInfos(fields)[0] ?? null;
+  }
+
+  /**
+   * One page of the items in `state`, in score order (ready at, or lease end when in flight).
+   * Read-only and bounded by `limit`; an item that moves between pages may be missed or repeated.
+   */
+  async list(state: GroupedItemState, opts: GroupedListOptions = {}): Promise<GroupedItemPage> {
+    const limit = opts.limit ?? LIST_DEFAULT_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new RangeError(`list needs an integer limit >= 1 (got ${limit})`);
+    }
+    const after = parseCursor(opts.cursor ?? null);
+    const [nextScore = "", nextId = "", ...fields] = await this.redis.gqListItems(
+      this.prefix,
+      ...scriptArgv("listItems", {
+        state,
+        afterScore: after?.score ?? "",
+        afterId: after?.id ?? "",
+        limit: Math.min(limit, LIST_MAX_LIMIT),
+      }),
+    );
+    return {
+      items: toItemInfos(fields),
+      cursor: nextScore === "" ? null : `${nextScore}:${nextId}`,
+    };
+  }
+
   /** The zset that wakes this queue's idle workers (`BZPOPMIN`). */
   get wakeKey(): string {
     return `${this.prefix}wake`;
@@ -384,4 +440,42 @@ function toPoll(flat: ScriptList): GroupedPoll {
     });
   }
   return { items, waitMs: Number(waitMs) };
+}
+
+const LIST_DEFAULT_LIMIT = 100;
+const LIST_MAX_LIMIT = 1000;
+const FIELDS_PER_INFO = 9;
+
+// The cursor is `<score>:<id>`; the id may hold `:` itself, the score never does.
+function parseCursor(cursor: string | null): { score: string; id: string } | null {
+  if (cursor === null) {
+    return null;
+  }
+  const colon = cursor.indexOf(":");
+  const score = cursor.slice(0, colon);
+  if (colon < 1 || !Number.isFinite(Number(score))) {
+    throw new RangeError(`not a list cursor: ${cursor}`);
+  }
+  return { score, id: cursor.slice(colon + 1) };
+}
+
+function toItemInfos(flat: Array<string>): Array<GroupedItemInfo> {
+  const items: Array<GroupedItemInfo> = [];
+  for (let i = 0; i + FIELDS_PER_INFO - 1 < flat.length; i += FIELDS_PER_INFO) {
+    const lease = flat[i + 8];
+    items.push({
+      id: String(flat[i]),
+      payload: String(flat[i + 1]),
+      group: String(flat[i + 2]),
+      sub: String(flat[i + 3]),
+      attempts: Number(flat[i + 4]),
+      enqueuedAt: Number(flat[i + 5]),
+      readyAt: Number(flat[i + 6]),
+      // SAFETY: the script only returns the three state names.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY above
+      state: flat[i + 7] as GroupedItemState,
+      leaseEndsAt: lease === undefined || lease === "" ? null : Number(lease),
+    });
+  }
+  return items;
 }

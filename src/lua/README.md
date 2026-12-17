@@ -34,7 +34,7 @@ The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single sl
 - `rate:<g>` hash of the group's OWN rate and burst; without it, the
   queue's apply (what `claim` receives)
 - `inflight` zset of items in flight, score = lease end
-- `enq` zset of awaiting items, score = ready at (metrics)
+- `enq` zset of awaiting items, score = ready at (metrics, `get`, `list`)
 - `wake` zset that wakes idle workers (BZPOPMIN): `now`
   with score 0 when there is work ready, `next` with the
   time of the next deferred item. Two members at most

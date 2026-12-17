@@ -29,6 +29,8 @@ describe("lua build", () => {
       "gqReap",
       "gqSetRate",
       "gqStats",
+      "gqGetItem",
+      "gqListItems",
     ];
     expect(
       Object.values(SCRIPTS)
