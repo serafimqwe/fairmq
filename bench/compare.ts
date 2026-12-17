@@ -1,12 +1,6 @@
 /**
- * Compares benchmark runs against a baseline and prints a Markdown table.
- * Each side can be several runs of `pnpm bench`; the median of each metric
- * is compared. Exits 1 on a regression beyond the tolerance, or on any
- * correctness failure (order violation, a group off its rate).
- *
- *   pnpm exec tsx bench/compare.ts --current run-1.json run-2.json run-3.json [--baseline base-1.json …]
- *
- * Without a baseline it only reports the current numbers.
+ * Compares medians against a baseline; exits 1 on a regression or any correctness failure.
+ *   pnpm exec tsx bench/compare.ts --current run-1.json … [--baseline base-1.json …]
  */
 import { readFileSync } from "node:fs";
 
@@ -22,7 +16,6 @@ interface Result {
   groupRate?: { target: number; avg: number };
 }
 
-/** How each metric is read: which way is worse, and how much worse fails. */
 const METRICS: Array<{
   name: string;
   read: (r: Result) => number | undefined;
@@ -88,7 +81,6 @@ const failures: Array<string> = [];
 const lines = ["| Scenario | Metric | Baseline | Current | Change |", "|---|---|---:|---:|---:|"];
 
 for (const [key, runs] of current) {
-  // A scenario that processes nothing (the idle one) has no per-item numbers.
   const perItem = runs.some((r) => r.items > 0);
   for (const m of METRICS) {
     if (!perItem) {
@@ -112,7 +104,6 @@ for (const [key, runs] of current) {
       `| ${key} | ${m.name} | ${before?.toFixed(2) ?? "—"} | ${now.toFixed(2)} | ${change} |`,
     );
   }
-  // Correctness holds in every run, not just the median one.
   for (const r of runs) {
     if ((r.orderViolations ?? 0) > 0) {
       failures.push(`${key}: ${r.orderViolations} order violations`);

@@ -1,12 +1,6 @@
 /**
- * Gathers items arriving from concurrent handlers into a batch and hands the
- * batch to ONE call. Each `submit` resolves with its item's result when its
- * batch finishes, so the caller is still an item with its own retry and
- * failure — what changes is that the database sees one write per batch.
- *
- * The batch goes out when it fills (`maxSize`) or when the oldest has waited
- * `windowMs`. One batch at a time: what arrives during the write forms the
- * next one, which goes out as soon as it finishes — those have already waited.
+ * Batches concurrent `submit`s into one `flush`, one batch at a time, when full (`maxSize`) or
+ * when the oldest has waited `windowMs`. Each `submit` settles with its own item's result.
  */
 export interface MicroBatcher<I, O> {
   submit(item: I): Promise<O>;

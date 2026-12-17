@@ -1,9 +1,6 @@
 /**
- * Order per subgroup: 50 conversations, 20 messages each, and 16
- * concurrency slots. Conversations run in parallel, but within each one the
- * messages leave in the order they came in — even with handlers of random
- * duration, which in a plain queue would shuffle the order.
- *
+ * Order per subgroup: 50 conversations run in parallel on 16 slots, but each one's messages
+ * leave in arrival order, even with handlers of random duration.
  *   pnpm example examples/02-ordered-subgroups.ts
  */
 import { GroupedQueue, startGroupedWorker } from "../src/index.js";

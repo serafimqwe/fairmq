@@ -2,8 +2,7 @@
 --- @arg lease
 --- @rest leases
 
--- Renews the lease of several items in one round trip; `leases` are id and
--- token pairs. Returns the ids whose token is no longer valid (lease lost).
+-- `leases` are id, token pairs. Returns the ids whose lease was lost.
 local until_ = nowMs() + tonumber(ARG.lease)
 local lost = {}
 for i = REST, #ARGV, 2 do

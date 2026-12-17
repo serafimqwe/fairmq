@@ -1,18 +1,5 @@
 /**
- * fairqueue load test. Each scenario starts from an empty Valkey, spins up
- * worker processes (`bench/proc.ts`) and measures, from the outside:
- *
- * - throughput: items per second between the first start and the last end;
- * - Valkey round trips: script calls and blocking waits per item, read from
- *   `INFO commandstats` before and after;
- * - Valkey CPU per thousand items (`INFO cpu`): this is what limits scale,
- *   since every `claim` runs on the single scripting thread;
- * - deferred item lateness: actual start minus the due time;
- * - order: in ordered mode, no item of a conversation starts before the
- *   previous one finishes;
- * - rate: items per second for each group with a bucket, against the
- *   requested rate.
- *
+ * Load test against an empty Valkey: throughput, round trips, Valkey CPU, lateness, order, rate.
  *   REDIS_URL=redis://localhost:6390 pnpm bench <label> [scenario…]
  */
 import { setTimeout as sleep } from "node:timers/promises";
@@ -138,7 +125,6 @@ interface ValkeyCounters {
   cpuMs: number;
 }
 
-/** The `field:value` lines of an INFO reply. */
 function infoFields(info: string): Map<string, string> {
   const fields = new Map<string, string>();
   for (const line of info.split("\r\n")) {

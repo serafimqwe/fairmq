@@ -1,25 +1,7 @@
 /**
- * Each phone number's limit set at runtime, without restarting any worker.
- *
- * Two numbers, each with campaign and conversation. A number's limit comes
- * from outside (at Meta, the number's throughput: 80/s by default, more on
- * the higher tier) and changes while the queue runs. When it changes,
- * `applyNumberLimit`:
- *
- *   1. splits the new limit across the queues (`splitBudget`: conversation
- *      weighs 4, campaign 3, 12.5% headroom for what goes out outside the
- *      queues);
- *   2. writes each queue's slice for THAT number (`setGroupRate`).
- *
- * The next `claim` from any worker already uses the new rate. A number
- * without its own rate keeps the queue's, which is the split of the default
- * limit.
- *
- * Timeline:
- *   0 s  phone-a at the default (80/s); phone-b already known as 200/s
- *   5 s  phone-a goes up to 200/s
- *  10 s  phone-b drops to 20/s
- *
+ * A number's limit changed at runtime: `splitBudget` splits it across the queues and
+ * `setGroupRate` applies each slice to that number on every worker's next `claim`.
+ * Timeline: phone-a 80/s → 200/s at 5 s; phone-b 200/s → 20/s at 10 s.
  *   pnpm example examples/07-dynamic-number-limits.ts
  */
 import { GroupedQueue, splitBudget, startGroupedWorker } from "../src/index.js";
@@ -44,7 +26,7 @@ const redis = commands();
 await reset(redis, "campaign");
 await reset(redis, "response");
 
-// The queue's default is the split of the default limit; it applies to every number without its own rate.
+// A number without its own rate uses the queue's default.
 const [defaultResponse, defaultCampaign] = budgetFor(DEFAULT_LIMIT);
 const queues = {
   response: new GroupedQueue(redis, {

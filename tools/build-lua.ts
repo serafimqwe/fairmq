@@ -1,8 +1,6 @@
 /**
- * `pnpm lua` assembles and checks `src/lua/` and writes `src/generated/scripts.ts`;
- * `pnpm lua --check` only checks, and fails if the generated file is stale.
- * `--emit <dir>` also writes each assembled script as `<dir>/<name>.lua`, for
- * selene: the sources alone can't be linted, since `@include` pulls in `lib/`.
+ * `pnpm lua` writes `src/generated/scripts.ts`; `--check` fails if it is stale; `--emit <dir>`
+ * writes each assembled script for selene, which can't follow `@include`.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,11 +10,7 @@ import type { BuiltScript } from "./lua.js";
 const LUA_DIR = new URL("../src/lua/", import.meta.url).pathname;
 const OUT = new URL("../src/generated/scripts.ts", import.meta.url);
 
-/**
- * The assembled script plus one line that reads every top-level local of the
- * included `lib/` code: a script includes all of `lib/common` but uses part
- * of it, and that is not what the unused-variable lint should report.
- */
+// A script includes all of `lib/` and uses part of it: mark every lib local read so selene doesn't flag it.
 function forSelene(script: BuiltScript): string {
   const libEnd = script.lua.indexOf(`-- [${script.name}]`);
   const lib = script.lua.slice(0, libEnd);

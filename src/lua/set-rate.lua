@@ -3,11 +3,6 @@
 --- @arg rate
 --- @arg burst
 
--- The group's own rate (`rate` and `burst` '' = back to the queue default).
--- Applies on the next `claim`. A group that was out of turn waiting for a token
--- moves back to now: the wait was computed with the old rate, and an increase
--- must not sit stuck behind it. The bucket balance stays; the next `claim`
--- caps it at the new burst.
 local g = ARG.group
 local key = P .. 'rate:' .. g
 if ARG.rate == '' then
@@ -15,6 +10,7 @@ if ARG.rate == '' then
 else
   redis.call('HSET', key, 'r', ARG.rate, 'b', ARG.burst)
 end
+-- A group waiting for a token under the old rate moves back to now, so a raise applies at once.
 local now = nowMs()
 local score = redis.call('ZSCORE', P .. 'ready', g)
 if score and tonumber(score) > now then

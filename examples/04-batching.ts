@@ -1,15 +1,6 @@
 /**
- * Write batching: delivery receipts (`sent`, `delivered`, `read`) arrive by
- * the thousands, each one a queue item. Writing them one by one costs a
- * database round trip per receipt. With `createMicroBatcher`, concurrent
- * handlers hand the receipt to the batch and wait for ITS outcome: the
- * database sees one write per batch, and each item keeps its own retry and
- * failure.
- *
- * The batch goes out when full (`maxSize`) or when the oldest has waited
- * `windowMs`. An item the batch does not settle (`single`) takes the
- * one-by-one path — the batch only handles the common case.
- *
+ * Write batching: with `createMicroBatcher`, concurrent handlers share one database write per
+ * batch, and each item keeps its own retry. Items the batch does not settle (`single`) go one by one.
  *   pnpm example examples/04-batching.ts
  */
 import { createMicroBatcher, GroupedQueue, startGroupedWorker } from "../src/index.js";
@@ -30,8 +21,7 @@ async function writeReceipts(receipts: Array<Receipt>): Promise<Array<Outcome>> 
   roundTrips += 1;
   batchSizes.push(receipts.length);
   await sleep(5);
-  // `failed` has its own rule (reroutes the flow, alerts the agent): it stays
-  // out of the batch and goes back to the handler.
+  // `failed` has its own rule, so it goes back to the handler.
   return receipts.map((r) => (r.status === "failed" ? { kind: "single" } : { kind: "applied" }));
 }
 

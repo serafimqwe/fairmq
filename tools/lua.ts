@@ -1,27 +1,8 @@
-/**
- * Assembles the scripts in `src/lua/` and checks them before they go to Valkey.
- *
- * Each top-level script declares in its header what it includes and what it takes:
- *
- *   --- @include "common"   (from `src/lua/lib/`, only once per script)
- *   --- @arg id             (the ARGV, in order; the Lua reads `ARG.id`)
- *   --- @rest leases        (the rest of ARGV, from `ARGV[REST]` on)
- *
- * The generator replaces the header with a prologue (`local ARG = { id = ARGV[1] }`)
- * and writes `src/generated/scripts.ts` with the assembled Lua and the list of
- * names, which is where the TS builds the ARGV from: both sides read the same
- * declaration, and an argument in the wrong position can no longer happen.
- *
- * The check parses the assembled script as Lua 5.1 (Valkey's version) and
- * rejects: invalid syntax; a global that is not part of the Valkey API (a
- * mistyped name or an assignment without `local`); an undeclared `ARG.x` or a
- * declared argument never read; direct `ARGV` outside a `@rest`.
- */
+/** Assembles and checks `src/lua/`; the header directives and the checks are in `src/lua/README.md`. */
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import luaparse from "luaparse";
 
-/** What Valkey's Lua provides without declaring. */
 const GLOBALS = new Set([
   "redis",
   "KEYS",
@@ -102,7 +83,6 @@ function readHeader(file: string, source: string): Header {
   return { includes, args, rest, body: body.join("\n").trim() };
 }
 
-/** The includes depth-first, each once, in the order they appear. */
 function resolveIncludes(
   libDir: string,
   names: Array<string>,
@@ -161,17 +141,13 @@ export function buildAll(luaDir: string): Array<BuiltScript> {
     .map((f) => buildScript(luaDir, f));
 }
 
-/**
- * With `scope: true`, luaparse marks each `Identifier` with `isLocal`, but
- * the `@types/luaparse` types do not declare the field.
- */
+// `@types/luaparse` omits the `isLocal` that `scope: true` sets on each `Identifier`.
 function isLocal(node: luaparse.Identifier): boolean {
   return (node as luaparse.Identifier & { isLocal?: boolean }).isLocal === true;
 }
 
 type CheckedScript = Pick<BuiltScript, "name" | "args" | "rest" | "lua">;
 
-/** Every node the parser creates: the whole tree, without walking it. */
 function parseNodes(script: CheckedScript): Array<luaparse.Node> {
   const nodes: Array<luaparse.Node> = [];
   try {
@@ -189,7 +165,6 @@ function parseNodes(script: CheckedScript): Array<luaparse.Node> {
   return nodes;
 }
 
-/** What is wrong with one node; the `ARG.x` it reads goes into `used`. */
 function nodeProblems(
   node: luaparse.Node,
   script: CheckedScript,
@@ -224,8 +199,7 @@ function nodeProblems(
 
 export function checkScript(script: CheckedScript): void {
   const nodes = parseNodes(script);
-  // `redis.call` and `{ id = ... }` are not variable reads: the field name
-  // and the table key are left out of the globals count.
+  // luaparse emits field names and table keys as `Identifier`s; they are not variable reads.
   const fieldNames = new Set<luaparse.Node>();
   for (const node of nodes) {
     if (node.type === "MemberExpression") {
@@ -235,7 +209,6 @@ export function checkScript(script: CheckedScript): void {
       fieldNames.add(node.key);
     }
   }
-  // The prologue is the only place that reads ARGV by position.
   const prologueLines = prologue(script.args, script.rest).split("\n").length;
   const problems: Array<string> = [];
   const used = new Set<string>();

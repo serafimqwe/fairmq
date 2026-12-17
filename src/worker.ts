@@ -18,53 +18,30 @@ export interface GroupedLogger {
 }
 
 /**
- * The worker loop of a grouped queue: logical slots per process, pull `claim`
- * of as many as are free, lease renewed while the item runs.
- *
- * When idle, it waits on `BZPOPMIN` of the queue's `wake` zset, which `add`,
- * `ack` and `reap` mark when there is work. The wait time comes from the
- * empty `claim` itself (ms until the next group is ready: deferred item,
- * bucket token), and a LOCAL timer enforces it by interrupting the wait with
- * `CLIENT UNBLOCK`: Valkey's blocking timeout moves in steps of ~100 ms
- * (`hz 10`), so a 10 ms timeout would wait 100.
- *
- * An item that finishes gives back its slot and takes the next one in the
- * same round trip (`ackAndPoll`). The leases of all in-flight items are
- * renewed together, by a single timer.
+ * Idle workers wait on `BZPOPMIN` and a local timer cuts the wait with `CLIENT UNBLOCK`:
+ * Valkey's blocking timeout moves in ~100 ms steps (`hz 10`).
  */
 export interface GroupedWorkerOptions {
   queue: GroupedQueue;
-  /**
-   * A dedicated BLOCKING connection, with `maxRetriesPerRequest: null`: the
-   * `BZPOPMIN` holds the whole connection. The worker reconnects it if it hangs.
-   */
+  /** A dedicated connection with `maxRetriesPerRequest: null`: `BZPOPMIN` holds all of it. */
   blocking: Redis;
   concurrency: number;
   maxAttempts: number;
   backoffMs: (attempts: number) => number;
   handler: (item: GroupedItem) => Promise<void>;
   log: GroupedLogger;
-  /**
-   * The error with which the handler gives up for good, without spending the
-   * remaining attempts. Whoever already has a type for this (bullmq's
-   * `UnrecoverableError`) recognizes it here, and the handler stays the same
-   * on both transports.
-   */
+  /** `true` drops the item now, without spending the remaining attempts. */
   isTerminal?: (err: Error) => boolean;
   /** Maximum idle wait, in seconds, with nothing marked (default 5). */
   idleWaitSeconds?: number;
   /**
-   * How far past its timeout the blocking wait may run before the worker
-   * deems the connection stuck and reconnects it (default 2000). ioredis, with
-   * `maxRetriesPerRequest: null`, resends the command after a drop and the
-   * promise may never settle — the same hole BullMQ guards against.
+   * Ms past its timeout before a blocking wait counts as stuck and reconnects (default 2000):
+   * ioredis resends the command after a drop, and the promise may never settle.
    */
   blockingGraceMs?: number;
   /**
-   * How long `stop` waits for in-flight items to finish (default 25000). Keep
-   * it below the grace the orchestrator gives between SIGTERM and SIGKILL (30 s
-   * on Kubernetes): what does not finish in time goes back to the queue via
-   * `reap` when the lease expires, counting an attempt.
+   * How long `stop` waits for in-flight items (default 25000); keep it below the SIGKILL grace.
+   * Unfinished items return via `reap` when their lease expires, counting an attempt.
    */
   drainTimeoutMs?: number;
 }
@@ -72,13 +49,10 @@ export interface GroupedWorkerOptions {
 const DEFER_BRAND = Symbol.for("fairqueue.GroupedDefer");
 
 /**
- * Return the item to the queue `delayMs` from now: the handler throws this.
- * Without `countAttempt` it is a deferral (spends no attempt); with it, a retry
- * the handler itself decided on. `payload` replaces what the item carries — it
- * is how a multi-step item keeps the step where it stopped.
+ * Thrown by a handler to requeue the item `delayMs` from now without spending an attempt
+ * (unless `countAttempt`). `payload` replaces the item's payload, e.g. a multi-step item's step.
  */
 export class GroupedDefer extends Error {
-  /** A global symbol, so the check holds across two installed copies of fairqueue. */
   readonly [DEFER_BRAND] = true;
 
   constructor(
@@ -102,9 +76,7 @@ export interface GroupedWorker {
 export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   const { queue, log, blocking } = opts;
   let running = true;
-  /** Items running now, by id: the lease timer renews them all. */
   const held = new Map<string, GroupedItem>();
-  /** Slots promised to a `poll` that has not returned yet. */
   let reserved = 0;
   let slotFreed: (() => void) | null = null;
   const maxIdleMs = (opts.idleWaitSeconds ?? 5) * 1000;
@@ -112,11 +84,9 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   const leaseMs = queue.options.leaseMs;
   const workerId = randomUUID();
 
-  // The blocking connection's id, for `CLIENT UNBLOCK`; changes on each reconnect.
   let blockingId: number | null = null;
   let canUnblock = true;
   let waiting = false;
-  /** Counts the waits, so a late `UNBLOCK` does not cut the next one. */
   let waitSeq = 0;
   const refreshId = () => {
     blocking
@@ -133,12 +103,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     refreshId();
   }
 
-  /**
-   * Cuts wait `seq`. The `UNBLOCK` goes over another connection and may arrive
-   * before the `BZPOPMIN` it should cut: then it returns 0, and the worker
-   * would sleep until the safety net. So it repeats, every 2 ms, while that
-   * same wait is still standing.
-   */
+  // `CLIENT UNBLOCK` can land before the `BZPOPMIN` it targets and return 0, so retry while the wait stands.
   function interrupt(seq: number, tries = 0): void {
     if (!waiting || seq !== waitSeq || blockingId === null || !canUnblock) {
       return;
@@ -159,8 +124,6 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       });
   }
 
-  // One `reap` per interval across all workers: the lock lives in Valkey.
-  // It drops the item whose lease expires on the last attempt (`maxAttempts`).
   const reapEvery = Math.max(500, Math.floor(leaseMs / 2));
   const reaper = setInterval(() => {
     void (async () => {
@@ -175,7 +138,6 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     })();
   }, reapEvery);
 
-  // One renewal for all in-flight items, in a single round trip.
   const keepAlive = setInterval(
     () => {
       if (held.size === 0) {
@@ -203,7 +165,6 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     wake?.();
   }
 
-  /** Runs the handler and says how the item leaves: `done`, `dropped` or back to the queue. */
   async function settle(item: GroupedItem): Promise<GroupedOutcome | null> {
     try {
       await opts.handler(item);
@@ -244,7 +205,6 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     }
   }
 
-  /** Finishes the item; if still running, takes what fits in the slot in the same round trip. */
   async function finish(item: GroupedItem, outcome: GroupedOutcome): Promise<Array<GroupedItem>> {
     if (!running) {
       if (!(await queue.ack(item.id, item.token, outcome))) {
@@ -252,7 +212,6 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       }
       return [];
     }
-    // This item's slot plus the ones free now, promised until the reply returns.
     const extra = Math.max(0, freeSlots());
     reserved += extra;
     try {
@@ -291,13 +250,11 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     })();
   }
 
-  /** Waits up to `ms`, or until someone marks `wake`, or until `stop`. */
   async function idle(ms: number): Promise<void> {
     if (ms <= 0 || !running) {
       return;
     }
     const precise = canUnblock && blockingId !== null;
-    // With the local timer, the server timeout is only the safety net.
     const serverSeconds = precise ? ms / 1000 + 1 : Math.max(ms / 1000, 0.01);
     waiting = true;
     const seq = ++waitSeq;
@@ -321,10 +278,8 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   function reconnectBlocking(): void {
     log.warn({ err: null }, "grouped blocking connection stuck; reconnecting");
     blockingId = null;
-    // `disconnect()` without reconnect rejects the hanging command instead of
-    // resending it; `connect()` starts a clean connection. No `await`: if the
-    // server stays silent, `connect()` does not return either, and the loop
-    // must not get stuck on it — the next wait falls to the watchdog again.
+    // ioredis: `disconnect()` rejects the hung command instead of resending it, and
+    // `connect()` is not awaited because it never settles while the server is silent.
     blocking.disconnect();
     blocking.connect().catch((error: unknown) => {
       log.warn({ err: error }, "grouped blocking reconnect failed");
