@@ -79,6 +79,11 @@ Each step ends in a state you can check.
    });
    ```
 
+   A bulk producer (a campaign, a backfill, a webhook with a batch) uses
+   `queue.addMany(items)`: the same rules per item, one script run per 500
+   items, and a `boolean[]` in input order. It is not all-or-nothing; on an
+   error, retry the whole list, since `add` is idempotent.
+
    In an HTTP route, the producer's client uses
    `new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 1 })`,
    so the route fails fast while Valkey is down.
