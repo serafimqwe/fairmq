@@ -103,7 +103,7 @@ type ScriptName = keyof typeof SCRIPTS;
 
 type ArgsOf<N extends ScriptName> = Record<(typeof SCRIPTS)[N]["args"][number], string | number>;
 
-function argv<N extends ScriptName>(
+function scriptArgv<N extends ScriptName>(
   name: N,
   values: ArgsOf<N>,
   rest: ReadonlyArray<string> = [],
@@ -143,7 +143,7 @@ export class GroupedQueue {
   async add(input: GroupedAddInput): Promise<boolean> {
     const added = await this.redis.gqAdd(
       this.prefix,
-      ...argv("add", {
+      ...scriptArgv("add", {
         id: input.id,
         group: input.group,
         sub: input.sub,
@@ -165,14 +165,14 @@ export class GroupedQueue {
     return toPoll(
       await this.redis.gqClaim(
         this.prefix,
-        ...argv("claim", { want: max, waiter, ...this.claimArgs() }),
+        ...scriptArgv("claim", { want: max, waiter, ...this.claimArgs() }),
       ),
     );
   }
 
   /** Removes the item. `false` = stale token: another worker owns the item; nothing changed. */
   async ack(id: string, token: string, outcome: GroupedOutcome = "done"): Promise<boolean> {
-    const args = argv("ack", { id, token, ordered: this.orderedFlag, outcome });
+    const args = scriptArgv("ack", { id, token, ordered: this.orderedFlag, outcome });
     return (await this.redis.gqAck(this.prefix, ...args)) === 1;
   }
 
@@ -185,7 +185,7 @@ export class GroupedQueue {
   ): Promise<GroupedPoll & { acked: boolean }> {
     const [acked, ...rest] = await this.redis.gqAckClaim(
       this.prefix,
-      ...argv("ackClaim", { id, token, outcome, want: max, ...this.claimArgs() }),
+      ...scriptArgv("ackClaim", { id, token, outcome, want: max, ...this.claimArgs() }),
     );
     return { acked: Number(acked) === 1, ...toPoll(rest) };
   }
@@ -202,7 +202,7 @@ export class GroupedQueue {
   ): Promise<boolean> {
     const moved = await this.redis.gqFail(
       this.prefix,
-      ...argv("fail", {
+      ...scriptArgv("fail", {
         id,
         token,
         ordered: this.orderedFlag,
@@ -222,7 +222,7 @@ export class GroupedQueue {
     const pairs = leases.flatMap((l) => [l.id, l.token]);
     return this.redis.gqExtend(
       this.prefix,
-      ...argv("extend", { lease: this.options.leaseMs }, pairs),
+      ...scriptArgv("extend", { lease: this.options.leaseMs }, pairs),
     );
   }
 
@@ -233,7 +233,7 @@ export class GroupedQueue {
   async reap(max = 100, guardMs = 0, maxAttempts = 0): Promise<number> {
     return this.redis.gqReap(
       this.prefix,
-      ...argv("reap", { ordered: this.orderedFlag, max, guardMs, maxAttempts }),
+      ...scriptArgv("reap", { ordered: this.orderedFlag, max, guardMs, maxAttempts }),
     );
   }
 
@@ -282,13 +282,16 @@ export class GroupedQueue {
     }
     await this.redis.gqSetRate(
       this.prefix,
-      ...argv("setRate", { group, rate: rate.ratePerSecond, burst: rate.burst }),
+      ...scriptArgv("setRate", { group, rate: rate.ratePerSecond, burst: rate.burst }),
     );
   }
 
   /** The group goes back to the queue's rate. */
   async clearGroupRate(group: string): Promise<void> {
-    await this.redis.gqSetRate(this.prefix, ...argv("setRate", { group, rate: "", burst: "" }));
+    await this.redis.gqSetRate(
+      this.prefix,
+      ...scriptArgv("setRate", { group, rate: "", burst: "" }),
+    );
   }
 
   /** The rate `claim` applies to the group now; `null` = no bucket. */

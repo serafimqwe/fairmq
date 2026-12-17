@@ -31,13 +31,22 @@ local function schedule(g, s, at)
   redis.call('ZADD', P .. 'ready', 'LT', at, g)
 end
 
+-- `armed` is '<until ms>|<worker id>': the idle worker already waiting, and until when.
+local function armedUntil(armed)
+  return tonumber(string.match(armed, '^(%d+)'))
+end
+
+local function armedBy(armed)
+  return string.match(armed, '|(.*)$')
+end
+
 local function wake(at, now)
   if at <= now then
     redis.call('ZADD', P .. 'wake', 0, 'now')
     return
   end
   local armed = redis.call('GET', P .. 'armed')
-  if armed and tonumber(string.match(armed, '^(%d+)')) <= at then return end
+  if armed and armedUntil(armed) <= at then return end
   redis.call('ZADD', P .. 'wake', 'LT', at, 'next')
 end
 
@@ -49,18 +58,22 @@ local function owns(key, tk)
   return redis.call('HGET', key, 'tk') == tk
 end
 
--- Advancing `tk` revokes the old lease: its holder can no longer ack, fail or extend.
-local function retry(id, ordered, at, inc, now)
+-- A new token revokes the old lease: its holder can no longer ack, fail or extend.
+local function nextToken(key)
+  return tostring(redis.call('HINCRBY', key, 'tk', 1))
+end
+
+local function retry(id, ordered, at, countAttempt, now)
   local key = P .. 'item:' .. id
-  local f = redis.call('HMGET', key, 'g', 's')
+  local g, s = unpack(redis.call('HMGET', key, 'g', 's'))
   redis.call('ZREM', P .. 'inflight', id)
-  if not f[1] then return 0 end
-  redis.call('HINCRBY', key, 'tk', 1)
+  if not g then return 0 end
+  nextToken(key)
   redis.call('HSET', key, 'nb', at)
-  if inc then redis.call('HINCRBY', key, 'att', 1) end
+  if countAttempt then redis.call('HINCRBY', key, 'att', 1) end
   redis.call('ZADD', P .. 'enq', at, id)
-  if ordered ~= '1' then redis.call('LPUSH', subKey(f[1], f[2]), id) end
-  schedule(f[1], f[2], at)
+  if ordered ~= '1' then redis.call('LPUSH', subKey(g, s), id) end
+  schedule(g, s, at)
   wake(at, now)
   return 1
 end

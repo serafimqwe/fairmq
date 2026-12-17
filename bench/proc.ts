@@ -20,7 +20,15 @@ export interface ProcConfig {
   leaseMs: number;
 }
 
-export type ItemRecord = [string, string, number, number, number, number];
+/** Sent to the parent as a tuple to keep the IPC messages small. */
+export type ItemRecord = [
+  sub: string,
+  group: string,
+  seq: number,
+  startedAt: number,
+  endedAt: number,
+  dueAt: number,
+];
 
 export interface ItemPayload {
   q: number;
