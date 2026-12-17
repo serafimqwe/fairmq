@@ -73,4 +73,4 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    uses: ./.github/workflows/docs.yml
+    uses: ./.github/workflows/docs.yml # zizmor: ignore[self-repository]
