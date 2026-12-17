@@ -25,15 +25,19 @@ With every role on its own cores (Linux, or best-effort inside Docker's VM on ma
 BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml run --rm bench
 ```
 
-| Option        | Default                    | What                                                                                             |
-| ------------- | -------------------------- | ------------------------------------------------------------------------------------------------ |
-| `--drivers`   | every driver               | comma-separated driver names                                                                     |
-| `--workloads` | every file in `workloads/` | comma-separated workload keys                                                                    |
-| `--rounds`    | 5                          | interleaved rounds per workload                                                                  |
-| `--scale`     | 1                          | multiplies item counts and durations (for smoke runs)                                            |
-| `--full`      | off                        | the methodology's counts where a workload keeps a smaller default (`memory`: 1M instead of 100k) |
-| `--out`       | `results/<date>-<sha>/`    | the session directory                                                                            |
-| `--url`       | `$REDIS_URL` or `:6390`    | the Valkey to measure; it is flushed before every run                                            |
+| Option               | Default                                                                 | What                                                                                             |
+| -------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `--drivers`          | every driver                                                            | comma-separated driver names                                                                     |
+| `--workloads`        | every file in `workloads/`                                              | comma-separated workload keys                                                                    |
+| `--rounds`           | 5                                                                       | interleaved rounds per workload                                                                  |
+| `--scale`            | 1                                                                       | multiplies item counts and durations (for smoke runs)                                            |
+| `--full`             | off                                                                     | the methodology's counts where a workload keeps a smaller default (`memory`: 1M instead of 100k) |
+| `--out`              | `results/<date>-<sha>/`                                                 | the session directory                                                                            |
+| `--url`              | `$REDIS_URL` or `:6390`                                                 | the Valkey to measure; it is flushed before every run                                            |
+| `--skip-calibration` | off                                                                     | skip `valkey-benchmark`; `env.json` records `calibration: { "status": "skipped" }`               |
+| `--force`            | off                                                                     | run on a machine more than 10% off its calibration baseline, and mark the session uncalibrated   |
+| `--update-baseline`  | off                                                                     | calibrate, write the numbers as this machine's baseline, and stop                                |
+| `--valkey-container` | `$BENCH_VALKEY_CONTAINER`, else the container publishing the URL's port | where `docker exec` runs `valkey-benchmark`                                                      |
 
 | Variable                  | Default in `compose.yml` | What                                    |
 | ------------------------- | ------------------------ | --------------------------------------- |
@@ -47,16 +51,44 @@ BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml run --rm
 Pinning needs Linux and `taskset`; elsewhere the session still runs and `env.json` records
 `pinning.applied: false`.
 
+## Calibration
+
+Before the first workload, `run.ts` measures the server on this machine, so a slower machine (a
+noisy neighbour, a governor reset, a smaller cpuset) stops the session instead of passing for a
+code regression. It runs, 3 times, inside the Valkey container (so on Valkey's cpuset):
+
+```bash
+valkey-benchmark -h 127.0.0.1 -p 6379 -t set,get -n 1000000 -P 16 -c 50 -d 3 -r 100000 --seed 1 -q
+```
+
+and keeps each command's median ops/s (about 5 s on a laptop). On the host it runs through
+`docker exec`; in `compose.yml` the `calibrate` service runs it on Valkey's network and cpuset and
+the harness reads its output (`BENCH_CALIBRATION_FILE`).
+
+The numbers are checked against `calibration-baseline.json`, keyed by machine name
+(`BENCH_MACHINE`, else the hostname; set it under compose, where the hostname changes every run).
+If SET or GET is more than 10% off the baseline, faster or slower, the session stops with both
+numbers; `--force` runs it anyway and marks it uncalibrated. A machine without a baseline runs and
+says so; `--update-baseline` records one, on a quiet machine:
+
+```bash
+BENCH_MACHINE=homelab-vm pnpm bench --update-baseline
+```
+
+`env.json` keeps the result (`calibration.set`, `calibration.get`, each run, the baseline and the
+change), `summary.md` shows it under the session title, and `compare.ts` warns, without failing,
+when the two sessions' calibrations are more than 10% apart.
+
 ## Results
 
 A session writes `results/<date>-<sha>/`:
 
-- `env.json`: git SHA, Node, Valkey version and settings, every driver's version, the cores
-  given to each role and whether pinning was applied, and the machine (from `env/check.sh` when
-  it exists, otherwise what the harness can see).
+- `env.json`: git SHA, Node, Valkey version and settings, the calibration, every driver's
+  version, the cores given to each role and whether pinning was applied, and the machine (from
+  `env/check.sh` when it exists, otherwise what the harness can see).
 - `runs/<workload>.<driver>.r<round>.json`: one raw result per run, every metric below.
-- `summary.md`: per workload and driver, the median and min–max of each headline metric; a
-  spread over 10% of the median is marked ⚠.
+- `summary.md`: the calibration, then per workload and driver, the median and min–max of each
+  headline metric; a spread over 10% of the median is marked ⚠.
 
 | Field                                        | Metric (see METHODOLOGY.md)                                                                 |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -85,7 +117,7 @@ CI (`.github/workflows/bench.yml`) runs a fairqueue-only session into `results/c
 
 ## How a run goes
 
-For each workload, `run.ts` runs every driver in 5 rounds, rotating the order (A B, B A…). Each
+After the [calibration](#calibration), for each workload, `run.ts` runs every driver in 5 rounds, rotating the order (A B, B A…). Each
 run:
 
 1. resets Valkey (`FLUSHALL`, `SCRIPT FLUSH`, `CONFIG RESETSTAT`);
@@ -123,6 +155,8 @@ file with `variants` becomes one workload per variant (`produce-single`, `produc
 | `lib/worker.ts`, `procs.ts` | the forked worker process and the orchestrator's handle on it     |
 | `lib/metrics.ts`            | INFO deltas, HdrHistogram latency, order, rate                    |
 | `lib/env.ts`, `pinning.ts`  | `env.json` and `taskset` pinning                                  |
+| `lib/calibration.ts`        | `valkey-benchmark` before the session, against its baseline       |
+| `calibration-baseline.json` | each machine's calibration baseline (`--update-baseline`)         |
 | `compare.ts`                | CI's regression gate                                              |
 | `compose.yml`               | Valkey and the harness on separate cpusets                        |
 

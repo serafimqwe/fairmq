@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import type { Redis } from "ioredis";
+import type { Calibration } from "./calibration.js";
 import { parseInfo } from "./metrics.js";
 import type { Pinning } from "./pinning.js";
 
@@ -137,8 +138,8 @@ export interface SessionEnv {
   valkey: ValkeyInfo;
   pinning: Pinning;
   drivers: Record<string, string>;
-  /** Filled by the calibration step (#9). */
-  calibration: null;
+  /** `valkey-benchmark` on this machine before the first workload; see `lib/calibration.ts`. */
+  calibration: Calibration;
   args: SessionArgs;
 }
 
@@ -147,6 +148,7 @@ export async function sessionEnv(opts: {
   git: GitInfo;
   pinning: Pinning;
   drivers: Record<string, string>;
+  calibration: Calibration;
   args: SessionArgs;
 }): Promise<SessionEnv> {
   return {
@@ -157,7 +159,7 @@ export async function sessionEnv(opts: {
     valkey: await valkeyInfo(opts.admin),
     pinning: opts.pinning,
     drivers: opts.drivers,
-    calibration: null,
+    calibration: opts.calibration,
     args: opts.args,
   };
 }

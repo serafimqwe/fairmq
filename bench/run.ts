@@ -2,13 +2,24 @@
  * Runs a benchmark session: every driver on every workload, in interleaved rounds, and writes
  * `results/<date>-<sha>/` (env.json, one JSON per run, summary.md). See README.md.
  *   pnpm bench [--drivers a,b] [--workloads a,b] [--rounds 5] [--scale 1] [--full] [--out dir]
+ *              [--skip-calibration] [--force] [--update-baseline] [--valkey-container name]
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { Redis } from "ioredis";
 import { DRIVER_NAMES, loadDriver } from "./drivers/index.js";
-import { gitInfo, sessionEnv } from "./lib/env.js";
+import {
+  calibrate,
+  calibrationMarkdown,
+  findContainer,
+  machineName,
+  offBaselineMessage,
+  readBaselines,
+  writeBaseline,
+} from "./lib/calibration.js";
+import type { Calibration, CalibrationSource } from "./lib/calibration.js";
+import { gitInfo, sessionEnv, valkeyInfo } from "./lib/env.js";
 import { pin, pinningFromEnv } from "./lib/pinning.js";
 import { runSession } from "./lib/session.js";
 import type { RunResult } from "./lib/session.js";
@@ -24,6 +35,10 @@ const { values } = parseArgs({
     full: { type: "boolean", default: false },
     out: { type: "string" },
     url: { type: "string", default: process.env.REDIS_URL ?? "redis://127.0.0.1:6390" },
+    "skip-calibration": { type: "boolean", default: false },
+    force: { type: "boolean", default: false },
+    "update-baseline": { type: "boolean", default: false },
+    "valkey-container": { type: "string", default: process.env.BENCH_VALKEY_CONTAINER },
   },
 });
 
@@ -47,6 +62,13 @@ const workloads = only.length > 0 ? allWorkloads.filter(selected) : allWorkloads
 const drivers = await Promise.all(list(values.drivers).map(loadDriver));
 
 const git = gitInfo();
+const admin = new Redis(values.url);
+const policy = (await admin.config("GET", "maxmemory-policy")) as Array<string>;
+if (policy[1] !== "noeviction") {
+  throw new Error(`Valkey maxmemory-policy is ${policy[1]}; the benchmark needs noeviction`);
+}
+// Before the result folder exists, so a session stopped by calibration leaves nothing behind.
+const calibration = await runCalibration();
 // pnpm runs the script from bench/; a relative --out means the caller's directory.
 const callerDir = process.env.INIT_CWD ?? process.cwd();
 const outDir = values.out
@@ -62,16 +84,12 @@ if (pinning.orchestrator) {
   pinning.applied.orchestrator = pin(process.pid, pinning.orchestrator);
 }
 
-const admin = new Redis(values.url);
-const policy = (await admin.config("GET", "maxmemory-policy")) as Array<string>;
-if (policy[1] !== "noeviction") {
-  throw new Error(`Valkey maxmemory-policy is ${policy[1]}; the benchmark needs noeviction`);
-}
 const env = await sessionEnv({
   admin,
   git,
   pinning,
   drivers: Object.fromEntries(drivers.map((d) => [d.name, d.version])),
+  calibration,
   args: {
     rounds,
     scale,
@@ -102,10 +120,64 @@ const results = await runSession({
 writeEnv();
 
 const summary = summaryMarkdown(results);
-writeFileSync(path.join(outDir, "summary.md"), `# Session ${path.basename(outDir)}\n${summary}\n`);
+const uncalibrated = calibration.status === "uncalibrated" ? " (uncalibrated)" : "";
+writeFileSync(
+  path.join(outDir, "summary.md"),
+  `# Session ${path.basename(outDir)}${uncalibrated}\n${calibrationMarkdown(calibration)}\n## Results\n${summary}\n`,
+);
 console.log(summary);
 admin.disconnect();
 process.exit(0);
+
+async function runCalibration(): Promise<Calibration> {
+  if (values["skip-calibration"]) {
+    console.log("calibration skipped");
+    return { status: "skipped" };
+  }
+  const file = process.env.BENCH_CALIBRATION_FILE;
+  const container = values["valkey-container"] || findContainer(values.url);
+  let source: CalibrationSource;
+  if (file) {
+    source = { file };
+  } else if (container) {
+    source = { container };
+  } else {
+    throw new Error(
+      `can't find the Valkey container behind ${values.url} to run valkey-benchmark in: pass the container name in --valkey-container, or --skip-calibration`,
+    );
+  }
+  await admin.flushall();
+  const machine = machineName();
+  const result = calibrate({ source, machine, baselines: readBaselines() });
+  await admin.flushall();
+  console.log(`calibration (${machine}): SET ${result.set} ops/s, GET ${result.get} ops/s`);
+  if (values["update-baseline"]) {
+    const valkey = (await valkeyInfo(admin)).version;
+    writeBaseline(machine, {
+      set: result.set,
+      get: result.get,
+      recordedAt: new Date().toISOString(),
+      valkey,
+    });
+    console.log(`baseline for "${machine}" written to calibration-baseline.json`);
+    admin.disconnect();
+    process.exit(0);
+  }
+  if (result.status === "no-baseline") {
+    console.log(`no calibration baseline for "${machine}"; --update-baseline records one`);
+  }
+  if (result.status === "uncalibrated") {
+    if (!values.force) {
+      console.error(offBaselineMessage(result));
+      admin.disconnect();
+      process.exit(1);
+    }
+    console.warn(
+      `${offBaselineMessage(result).split("\n")[0]}\n--force: the session is marked uncalibrated.`,
+    );
+  }
+  return result;
+}
 
 function json(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;

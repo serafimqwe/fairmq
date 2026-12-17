@@ -1,11 +1,15 @@
 /**
  * Compares one driver's medians against a baseline session; exits 1 on a regression or any
- * correctness failure. Arguments are session directories (or run files).
+ * correctness failure, and warns when the two sessions' calibrations differ. Arguments are session
+ * directories (or run files).
  *   pnpm --filter fairqueue-bench compare --current results/ci [--baseline baseline] [--driver fairqueue]
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { calibrationWarnings } from "./lib/calibration.js";
+import type { Calibration } from "./lib/calibration.js";
+import type { SessionEnv } from "./lib/env.js";
 import { median } from "./lib/metrics.js";
 import { RESULT_SCHEMA } from "./lib/session.js";
 import type { RunResult, SupportedResult } from "./lib/session.js";
@@ -59,6 +63,17 @@ function load(targets: Array<string>, driver: string): Map<string, Array<Support
     byWorkload.set(r.workload, [...(byWorkload.get(r.workload) ?? []), r]);
   }
   return byWorkload;
+}
+
+/** The first `env.json` calibration found among the targets; `undefined` when there is no `env.json`. */
+function calibrationOf(targets: Array<string>): Calibration | null | undefined {
+  for (const target of targets) {
+    const file = path.join(path.resolve(callerDir, target), "env.json");
+    if (existsSync(file)) {
+      return (JSON.parse(readFileSync(file, "utf8")) as SessionEnv).calibration ?? null;
+    }
+  }
+  return undefined;
 }
 
 function medianOf(
@@ -121,6 +136,13 @@ for (const [workload, runs] of current) {
 }
 
 console.log(lines.join("\n"));
+const warnings = calibrationWarnings(
+  calibrationOf(values.current),
+  values.baseline.length > 0 ? calibrationOf(values.baseline) : undefined,
+);
+if (warnings.length > 0) {
+  console.log(`\n**Calibration**\n\n${warnings.map((w) => `- ⚠ ${w}`).join("\n")}`);
+}
 if (failures.length > 0) {
   console.log(`\n**Regressions**\n\n${failures.map((f) => `- ${f}`).join("\n")}`);
   process.exit(1);
