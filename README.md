@@ -211,6 +211,23 @@ score order (ready at, or lease end), read-only and at most 1000 items per call.
 It is a live view, not a snapshot: an item that changes state between two pages
 may be missed or seen twice.
 
+**Which group is behind:** `queue.groupsWaiting(n)` returns up to `n` groups
+that have waited longest for their turn, longest first, each as
+`{ group, waitingMs, state }`. It reads the `ready` zset against Valkey's
+clock in O(log G + n), so it is cheap enough to export next to `stats()`:
+
+- `state: "ready"`: the group has an item due and waits for a worker;
+  `waitingMs` is how long. A group stuck here means too few workers.
+- `state: "rate-limited"`: the group waits for its bucket's next token;
+  `waitingMs` is the time until that token. A group stuck here means its
+  rate is too low for what it receives.
+
+It measures the wait for a **turn**, not the age of the group's oldest item:
+a group served a moment ago shows a short wait even with an old backlog
+behind it. Groups with everything in flight, or with only deferred items
+(a delay, a backoff), are not waiting for a turn and don't appear. A group
+shows as `rate-limited` once a `claim` has found its bucket empty.
+
 **Slow:** the worker's `onStart` and `onSettled` hooks measure each item.
 `waitMs` is how long the item waited ready, from `readyAt` to its claim, both
 on Valkey's clock, so a worker whose clock is off still reports it right.
@@ -232,11 +249,9 @@ Hooks are synchronous and run on the item's path, so keep them cheap; one that
 throws is logged and doesn't change the item's outcome. `combineHooks(mine,
 adapter)` runs several sets.
 
-Missing: the numbers in `stats()` are for the whole queue, with no per-group
-breakdown; `list` does not filter by group, so finding out which tenant is
-behind means paging through it or a manual query (the hooks see `item.group`).
-There is no ready-made exporter: `stats()` and the hooks are what one would
-read.
+Missing: apart from `groupsWaiting`, the numbers are for the whole queue, and
+`list` does not filter by group. There is no ready-made exporter: `stats()`,
+`groupsWaiting()` and the hooks are what a metrics endpoint would read.
 
 ## Examples
 

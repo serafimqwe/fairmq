@@ -235,6 +235,10 @@ having:
 | `inflight`         | near `processes × concurrency` for a long time | slow handler: more workers or more concurrency                        |
 | Valkey memory      | > 70% of `maxmemory`                           | backlog; `add` is going to fail with OOM                              |
 
+When `oldestAwaitingMs` fires, `queue.groupsWaiting(10)` names the groups
+behind and whether they wait for a worker (`ready`) or for their rate
+(`rate-limited`).
+
 The counters only grow (Prometheus counter format); the rate is the
 derivative. For latency, record the worker's `onSettled` hook: `waitMs` (time
 ready in the queue, on Valkey's clock) and `runMs` (handler duration) per
