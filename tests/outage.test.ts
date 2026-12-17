@@ -274,7 +274,7 @@ describe("Valkey paused", { timeout: 30_000 }, () => {
       expect(log.lines).toContainEqual({
         level: "warn",
         message: "grouped lease lost",
-        fields: { err: null, itemId: "x" },
+        fields: { err: null, itemId: "x", group: "g" },
       }),
     );
     release(0);
