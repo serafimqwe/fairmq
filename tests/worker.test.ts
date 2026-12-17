@@ -58,13 +58,18 @@ interface LogLine {
   fields: GroupedLogFields;
 }
 
-function recordingLog(): GroupedLogger & { lines: Array<LogLine>; messages(): Array<string> } {
+function recordingLog(): GroupedLogger & {
+  lines: Array<LogLine>;
+  messages(): Array<string>;
+  fieldsOf(message: string): GroupedLogFields | undefined;
+} {
   const lines: Array<LogLine> = [];
   return {
     lines,
     warn: (fields, message) => lines.push({ level: "warn", message, fields }),
     error: (fields, message) => lines.push({ level: "error", message, fields }),
     messages: () => lines.map((l) => l.message),
+    fieldsOf: (message) => lines.find((l) => l.message === message)?.fields,
   };
 }
 
@@ -130,7 +135,7 @@ describe("worker retry and drop", () => {
     expect(log.lines).toContainEqual({
       level: "warn",
       message: "grouped item will retry",
-      fields: expect.objectContaining({ itemId: "x", attempts: 1 }),
+      fields: expect.objectContaining({ itemId: "x", group: "g", attempts: 1 }),
     });
     expect((await q.stats()).counters).toMatchObject({ retried: 1, done: 1, dropped: 0 });
   });
@@ -150,6 +155,7 @@ describe("worker retry and drop", () => {
     await waitFor(async () => expect(await q.has("x")).toBe(false));
     expect(runs).toBe(1);
     expect(log.messages()).toEqual(["grouped item dropped"]);
+    expect(log.fieldsOf("grouped item dropped")).toMatchObject({ itemId: "x", group: "g" });
     expect((await q.stats()).counters).toMatchObject({ retried: 0, dropped: 1 });
   });
 
@@ -167,6 +173,7 @@ describe("worker retry and drop", () => {
     await waitFor(async () => expect(await q.has("x")).toBe(false));
     expect(attempts).toEqual([0, 1]);
     expect(log.messages()).toEqual(["grouped item will retry", "grouped item dropped"]);
+    expect(log.fieldsOf("grouped item dropped")).toMatchObject({ itemId: "x", group: "g" });
     expect((await q.stats()).counters).toMatchObject({ retried: 1, dropped: 1 });
   });
 
@@ -184,6 +191,7 @@ describe("worker retry and drop", () => {
     await waitFor(async () => expect(await q.has("x")).toBe(false));
     expect(attempts).toEqual([0, 1]);
     expect(log.messages()).toEqual(["grouped item dropped"]);
+    expect(log.fieldsOf("grouped item dropped")).toMatchObject({ itemId: "x", group: "g" });
     expect((await q.stats()).counters).toMatchObject({ retried: 1, dropped: 1 });
   });
 });
@@ -201,12 +209,15 @@ describe("worker that loses its lease mid-flight", () => {
       expect(log.lines).toContainEqual({
         level: "warn",
         message: "grouped lease lost",
-        fields: { err: null, itemId: "x" },
+        fields: { err: null, itemId: "x", group: "g" },
       }),
     );
     release();
     await waitFor(() =>
-      expect(log.messages()).toContain("grouped lease lost; another worker owns the item"),
+      expect(log.fieldsOf("grouped lease lost; another worker owns the item")).toMatchObject({
+        itemId: "x",
+        group: "g",
+      }),
     );
     expect(await q.ack(stolen.id, stolen.token)).toBe(true);
     expect((await q.stats()).counters).toMatchObject({ done: 1, reaped: 1 });
@@ -242,7 +253,7 @@ describe("worker that loses its lease mid-flight", () => {
     await waitFor(() => expect(worker.active).toBe(1));
     const stolen = await steal(q);
     release();
-    await waitFor(() => expect(log.messages()).toContain(message));
+    await waitFor(() => expect(log.fieldsOf(message)).toMatchObject({ itemId: "x", group: "g" }));
     expect(await q.ack(stolen.id, stolen.token)).toBe(true);
     expect((await q.stats()).counters).toMatchObject({ retried: 0, deferred: 0, done: 1 });
   });
@@ -337,7 +348,7 @@ describe("worker under Valkey errors", () => {
     expect(log.lines).toContainEqual({
       level: "error",
       message: "grouped item bookkeeping failed",
-      fields: expect.objectContaining({ itemId: "x" }),
+      fields: expect.objectContaining({ itemId: "x", group: "g" }),
     });
   });
 });
@@ -508,6 +519,9 @@ describe("worker hooks", () => {
         "grouped onSettled hook failed",
       ]),
     );
+    for (const message of log.messages()) {
+      expect(log.fieldsOf(message)).toMatchObject({ itemId: "x", group: "g" });
+    }
     expect(await q.has("x")).toBe(false);
     expect((await q.stats()).counters).toMatchObject({ done: 1, dropped: 0, retried: 0 });
   });
