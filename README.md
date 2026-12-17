@@ -29,7 +29,7 @@ engine: ~600 lines of TS and Lua, with `ioredis` as the only dependency.
 pnpm add @jacksonserafim/fairqueue@beta ioredis
 ```
 
-Node 22+, Redis 6.2+ or Valkey, no cluster mode. Before production:
+Node 22+, Redis 6.2+ or Valkey, standalone or in cluster mode. Before production:
 [Going to production](docs/production.md) and
 [Where to host Valkey](docs/hosting.md). An agent wiring the queue
 into a project starts with [AGENTS.md](AGENTS.md).
@@ -505,5 +505,4 @@ in the [CHANGELOG](CHANGELOG.md).
 
 Still missing:
 
-- per-group numbers in `stats()`;
-- cluster-mode client (ioredis `Cluster`).
+- per-group numbers in `stats()`.

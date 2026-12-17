@@ -3,6 +3,8 @@ export {
   GroupedQueue,
   loadGroupedScripts,
   type GroupedAddInput,
+  type GroupedCluster,
+  type GroupedCommands,
   type GroupedCounters,
   type GroupedItem,
   type GroupedLease,

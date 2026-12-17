@@ -68,13 +68,34 @@ the handler.
 
 ### Cluster
 
-All keys of a queue live under `gq:{<name>}:`, in a single slot, so the
-scripts are valid in a cluster. But the client (`defineGroupedCommands`,
-`startGroupedWorker`) is tested only with ioredis's `Redis`, not with
-`Cluster`: **in this beta, use an instance without cluster mode** (primary +
-replicas). Different queues can go to different instances if one can't
-keep up, and one queue that outgrows a core can be split across several
-([sharding](#sharding-a-queue-across-names)).
+All keys of a queue live under `gq:{<name>}:`, in a single slot, so every
+script runs on one node. Pass an ioredis `Cluster` wherever a `Redis` goes:
+
+```ts
+const redis = defineGroupedCommands(new Cluster(nodes));
+await loadGroupedScripts(redis); // on every master
+const blocking = new Cluster(nodes, { redisOptions: { maxRetriesPerRequest: null } });
+startGroupedWorker({ queue, blocking /* , ... */ });
+```
+
+- **One queue lives on one node**, the master that owns its slot. Different
+  queue names spread across the masters, and so do the shards of one
+  logical queue ([sharding](#sharding-a-queue-across-names)): a cluster is
+  how N shards get N cores without running N instances.
+- **The blocking `Cluster` is dedicated to one worker**, like the standalone
+  connection. The worker waits on its link to the node serving the queue,
+  sends `CLIENT UNBLOCK` to that same node through the command client, and
+  follows the slot after a failover or a resharding.
+- **Failover:** a script that the new master lacks runs anyway (ioredis
+  resends it with `EVAL` on `NOSCRIPT`). Commands fail for the seconds the
+  election takes (`cluster-node-timeout` plus the vote); the worker logs and
+  retries, and items whose `ack` was lost come back through `reap`.
+  Replication is asynchronous, as on a standalone primary with a replica:
+  an `add` acknowledged by a master that dies before its replica copied it
+  is lost. A handover (`CLUSTER FAILOVER`, or a managed service's planned
+  maintenance) waits for the replica and loses nothing.
+- The tests run against a 3-master Valkey cluster with a replica each,
+  including a graceful failover and a `kill -9` of the queue's master.
 
 ## 2. Connections
 
@@ -310,10 +331,11 @@ the logical queue into N queues with their own names: `replies-0` …
 **The shards must live on different Valkey instances.** All the queues of
 one instance share that instance's main thread, so four shards on one
 instance still fit in one core. One instance per shard (each one a primary
-with its replica, `noeviction`, and the rest of section 1), or, after the
-cluster client ([#30](https://github.com/serafimqwe/fairqueue/issues/30)),
-one cluster: each name has its own hash tag, so the shards already fall in
-different slots, and sharding across names is the path to cluster mode.
+with its replica, `noeviction`, and the rest of section 1), or one
+[cluster](#cluster): each name has its own hash tag, so the shards fall in
+different slots. Check with `CLUSTER KEYSLOT gq:{replies-0}:` that the
+slots of your shard names land on different masters; with few shards, two
+names can hash to the same one.
 
 ### A group stays in one shard
 
@@ -412,7 +434,6 @@ blocking connection per shard. Check `maxclients` on each instance.
 - [ ] `maxmemory-policy noeviction`, instance dedicated to queues
 - [ ] AOF `everysec` or a replica with automatic failover
 - [ ] A service other than ElastiCache Serverless (see [hosting.md](hosting.md))
-- [ ] Instance without cluster mode
 - [ ] `loadGroupedScripts` at startup
 - [ ] Dedicated blocking connection per worker, `maxRetriesPerRequest: null`
 - [ ] Producer with `enableOfflineQueue: false` in routes
