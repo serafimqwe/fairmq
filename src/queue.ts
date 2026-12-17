@@ -2,15 +2,8 @@ import type { Redis } from "ioredis";
 import { SCRIPTS } from "./generated/scripts.js";
 
 /**
- * The client for a grouped queue: group › subgroup › item, on Valkey, with the
- * whole rule in the scripts of `scripts.ts`.
- *
- * The queue is declared once — ordered or free, with or without a bucket per
- * group — and the producer only says whose item it is (`group`, `sub`). The
- * `claim` decides whose turn it is: the group waiting longest, its ready
- * subgroup, and only if the group's bucket has a token. An item that comes out
- * of `claim` is already admitted; the worker does not ask the quota again and
- * does not defer for it.
+ * A grouped queue: group › subgroup › item. `claim` serves the group waiting longest, only
+ * when its bucket has a token, so a claimed item is already admitted.
  */
 export interface GroupedQueueOptions {
   name: string;
@@ -92,7 +85,6 @@ export interface GroupedQueueStats {
   counters: GroupedCounters;
 }
 
-/** What the `claim` scripts return: numbers and strings in a flat list. */
 type ScriptList = Array<string | number>;
 
 export interface GroupedRedis extends Redis {
@@ -109,13 +101,8 @@ export interface GroupedRedis extends Redis {
 
 type ScriptName = keyof typeof SCRIPTS;
 
-/** A script's arguments, by the name the .lua's `--- @arg` declares. */
 type ArgsOf<N extends ScriptName> = Record<(typeof SCRIPTS)[N]["args"][number], string | number>;
 
-/**
- * The ARGV in the order the .lua declares. The caller names each value, so
- * swapping two positions does not compile; `rest` goes after, for a `--- @rest`.
- */
 function argv<N extends ScriptName>(
   name: N,
   values: ArgsOf<N>,
@@ -130,17 +117,12 @@ export function defineGroupedCommands(client: Redis): GroupedRedis {
   for (const script of Object.values(SCRIPTS)) {
     client.defineCommand(script.command, { numberOfKeys: 1, lua: script.lua });
   }
-  // SAFETY: the loop above registers one command per generated script, and the
-  // names in `GroupedRedis` are the same `command`s as `SCRIPTS` (the test checks).
+  // SAFETY: ioredis cannot type defineCommand; `GroupedRedis` names the same commands (tested).
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY above
   return client as GroupedRedis;
 }
 
-/**
- * Loads every script into Valkey (`SCRIPT LOAD`). Optional, but it is what
- * makes a script the server rejects fail at process startup, not on the
- * first item: without it, ioredis only sends it on the first call.
- */
+/** Optional `SCRIPT LOAD` of every script, so a script the server rejects fails at startup, not on the first item. */
 export async function loadGroupedScripts(client: Redis): Promise<void> {
   await Promise.all(Object.values(SCRIPTS).map((script) => client.script("LOAD", script.lua)));
 }
@@ -178,11 +160,7 @@ export class GroupedQueue {
     return (await this.poll(max)).items;
   }
 
-  /**
-   * The `claim` plus how long to wait when not enough came: it is what the
-   * worker uses. `waiter` is who will wait that long; with it, a deferred item
-   * that comes due after that does not wake anyone for nothing.
-   */
+  /** `claim` plus how long to wait when fewer than `max` came; `waiter` names the worker that will wait. */
   async poll(max: number, waiter = ""): Promise<GroupedPoll> {
     return toPoll(
       await this.redis.gqClaim(
@@ -192,10 +170,7 @@ export class GroupedQueue {
     );
   }
 
-  /**
-   * The item finished and left the queue. `false` = the token is stale: the
-   * lease expired and another worker took the item, so nothing changed.
-   */
+  /** Removes the item. `false` = stale token: another worker owns the item; nothing changed. */
   async ack(id: string, token: string, outcome: GroupedOutcome = "done"): Promise<boolean> {
     const args = argv("ack", { id, token, ordered: this.orderedFlag, outcome });
     return (await this.redis.gqAck(this.prefix, ...args)) === 1;
@@ -216,9 +191,8 @@ export class GroupedQueue {
   }
 
   /**
-   * Returns the item to its turn `delayMs` from now. `countAttempt` separates
-   * failure (spends an attempt) from deferral (`Retry-After`, pause): only the
-   * first counts. `false` = stale token, nothing changed.
+   * Requeues the item `delayMs` from now; `countAttempt: false` defers without spending an
+   * attempt. `false` = stale token, nothing changed.
    */
   async fail(
     id: string,
@@ -253,11 +227,8 @@ export class GroupedQueue {
   }
 
   /**
-   * Returns items with an expired lease to the queue. With `guardMs`, only one
-   * `reap` per that interval across all workers counts (`-1` = another already
-   * swept). With `maxAttempts`, a lease that expires on the last attempt drops
-   * the item instead of returning it: the item that crashes the process does
-   * not come back forever.
+   * Requeues expired leases. `guardMs`: one reap per interval across workers (`-1` = skipped).
+   * `maxAttempts`: a lease that expires on the last attempt drops the item.
    */
   async reap(max = 100, guardMs = 0, maxAttempts = 0): Promise<number> {
     return this.redis.gqReap(
@@ -271,7 +242,6 @@ export class GroupedQueue {
     return (await this.redis.client("UNBLOCK", clientId, "TIMEOUT")) === 1;
   }
 
-  /** What every `claim` of this queue carries, besides how many and who waits. */
   private claimArgs() {
     const rate = this.options.ratePerSecond ?? 0;
     return {
@@ -286,11 +256,7 @@ export class GroupedQueue {
     return (await this.redis.exists(`${this.prefix}item:${id}`)) === 1;
   }
 
-  /**
-   * An item that carries several things (a sequence of sends) answers for
-   * each one: `alias` points each one's key at the item, and `hasAlias` asks
-   * whether its item is still in the queue. The TTL only clears the pointer.
-   */
+  /** Points each key at `itemId`, so `hasAlias(key)` says whether that item is still queued. */
   async alias(keys: Array<string>, itemId: string, ttlMs: number): Promise<void> {
     if (keys.length === 0) {
       return;
@@ -307,12 +273,7 @@ export class GroupedQueue {
     return itemId !== null && (await this.has(itemId));
   }
 
-  /**
-   * A group's OWN rate, in place of the queue's `ratePerSecond`/`burst`.
-   * It lives in Valkey, so it applies to every worker on the next `claim`,
-   * without restarting anything — it is how a number's limit changes while
-   * the queue runs.
-   */
+  /** Overrides the queue's rate for one group; every worker applies it on its next `claim`. */
   async setGroupRate(group: string, rate: GroupRate): Promise<void> {
     if (!(rate.ratePerSecond > 0) || !(rate.burst >= 1)) {
       throw new RangeError(

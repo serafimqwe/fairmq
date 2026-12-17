@@ -1,9 +1,6 @@
 /**
- * Per-group quota at admission: each WhatsApp phone number may send 20 per
- * second. Two numbers with 100 sends each finish in ~4 s, each at its own
- * pace, and the worker never takes an item only to hand it back for lack of
- * quota — `claim` only hands out what the group's bucket admits right now.
- *
+ * Per-group quota at admission: two numbers at 20/s with 100 sends each finish in ~4 s.
+ * `claim` only hands out what the group's bucket admits, so no item is taken and handed back.
  *   pnpm example examples/03-rate-per-group.ts
  */
 import { GroupedQueue, startGroupedWorker } from "../src/index.js";

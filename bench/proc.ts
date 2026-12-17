@@ -1,8 +1,4 @@
-/**
- * A load-test worker process. Gets the queue in `BENCH_CONFIG`, runs
- * `startGroupedWorker` and sends the orchestrator, in batches, what each
- * item went through: subgroup, sequence, start, end and when it was due.
- */
+/** A load-test worker process, configured by `BENCH_CONFIG`; reports each item's timings back in batches. */
 import { setTimeout as sleep } from "node:timers/promises";
 import { Redis } from "ioredis";
 import {
@@ -24,7 +20,6 @@ export interface ProcConfig {
   leaseMs: number;
 }
 
-/** What an item went through: subgroup, group, sequence, start, end, due. */
 export type ItemRecord = [string, string, number, number, number, number];
 
 export interface ItemPayload {

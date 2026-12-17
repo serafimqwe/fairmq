@@ -6,9 +6,7 @@
 --- @arg countAttempt
 --- @arg payload
 
--- Returns the item to the queue `delayMs` from now. `countAttempt` 1 = failure
--- (spends an attempt), 0 = deferral; `payload` '' = keeps what it had. 1 = back
--- in the queue, 0 = stale token.
+-- ARGV has no nil: `payload` '' keeps the current one. 1 = requeued, 0 = stale token.
 local id = ARG.id
 local key = P .. 'item:' .. id
 if not owns(key, ARG.token) then

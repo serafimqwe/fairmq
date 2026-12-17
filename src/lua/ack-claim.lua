@@ -9,9 +9,7 @@
 --- @arg rate
 --- @arg burst
 
--- The `ack` and the next `claim` in a single round trip: the worker gives back
--- the slot and fills it right away. Returns the `ack` result ahead of what
--- `claim` returns; this `claim` arms no wait, because the caller is busy.
+-- Returns the `ack` result, then what `claim` returns.
 local acked = ack(ARG.id, ARG.token, ARG.ordered, ARG.outcome, nowMs())
 local out = claim(
   tonumber(ARG.want),

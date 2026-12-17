@@ -1,9 +1,6 @@
 /**
- * Fair rotation: customer "big" dumps 1,000 items, then "small" arrives
- * with 5. In a FIFO queue, the 5 would wait behind the 1,000. Here `claim`
- * serves the group that has waited longest, so "small" finishes among the
- * first items processed.
- *
+ * Fair rotation: "big" enqueues 1,000 items, then "small" 5. `claim` serves the group that has
+ * waited longest, so "small" finishes among the first instead of behind the 1,000.
  *   pnpm example examples/01-fair-groups.ts
  */
 import { GroupedQueue, startGroupedWorker } from "../src/index.js";

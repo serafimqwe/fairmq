@@ -4,5 +4,5 @@
 --- @arg ordered
 --- @arg outcome
 
--- 1 = applied, 0 = stale token. `outcome` is done or dropped.
+-- 1 = applied, 0 = stale token.
 return ack(ARG.id, ARG.token, ARG.ordered, ARG.outcome, nowMs())

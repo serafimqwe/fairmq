@@ -1,23 +1,8 @@
 import type { GroupRate } from "./queue.js";
 
 /**
- * Splitting a group's limit (the WhatsApp number, for example) among queues
- * that spend from the same external limit. Each queue has its own bucket per
- * group, and the sum of the buckets is what the group lets out. There are TWO
- * rules:
- *
- * - the steady state: the sum of rates fits in the limit minus the headroom
- *   (`headroomPerSecond`, what goes out outside the queues);
- * - the worst second: a full bucket lets out `burst` at once plus `rate`
- *   in the same second, so the sum of rates and bursts fits in the limit.
- *
- * And the burst has a floor: the worker waits for the next token with
- * millisecond precision, but a few pass between the token existing and the
- * `claim` arriving (timer, `CLIENT UNBLOCK`, round trip). The bucket must hold
- * what comes in during that interval PLUS the fraction left over from the last
- * `claim` (up to 1 token); what does not fit is lost and the queue runs below
- * its rate. Floor: `rate × wakeSlackSeconds + 1`, with 10 ms of slack.
- * Measured with burst 1: 300/s ran at 194/s; with the floor (4), at 300/s.
+ * One external per-group limit shared by several queues: Σrate ≤ limit − headroom and
+ * Σ(rate + burst) ≤ limit. A burst below `rate × wakeSlackSeconds + 1` runs below its rate.
  */
 export interface BudgetOptions {
   limitPerSecond: number;
@@ -70,14 +55,8 @@ export function checkBudget(slices: ReadonlyArray<BudgetSlice>, opts: BudgetOpti
 }
 
 /**
- * Splits the limit by weight, with each slice's minimum burst already set. The
- * weights are proportions (`[{ name: "response", weight: 4 }, { name: "campaign", weight: 3 }]`),
- * not rates; each slice comes back with its own fields plus `ratePerSecond` and `burst`.
- *
- * The math that guarantees both rules: with `burst = ceil(rate × slack) + 1`,
- * each burst is at most `rate × slack + 2`, so the worst second is at most
- * `R × (1 + slack) + 2n` for `R` = sum of rates and `n` slices. `R` is the
- * smaller of the allowed steady state and what fits in the worst second.
+ * Splits the limit by `weight` (a proportion, not a rate); each share comes back with
+ * `ratePerSecond` and its minimum `burst`.
  */
 export function splitBudget<S extends BudgetShare>(
   shares: ReadonlyArray<S>,

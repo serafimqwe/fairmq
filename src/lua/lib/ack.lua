@@ -1,7 +1,5 @@
 --- @include "common"
 
--- The item finished (`done`) or was dropped (`dropped`). Without the current
--- token it does nothing: the lease expired and the item belongs to another worker.
 local function ack(id, tk, ordered, outcome, now)
   local key = P .. 'item:' .. id
   local f = redis.call('HMGET', key, 'g', 's', 'tk')

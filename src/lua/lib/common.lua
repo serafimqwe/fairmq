@@ -1,7 +1,3 @@
--- What every script uses: the queue prefix, the clock, group scheduling and
--- the notice to idle workers. The keys are described in
--- `src/lua/README.md`.
-
 local P = KEYS[1]
 
 local function nowMs()
@@ -9,10 +5,7 @@ local function nowMs()
   return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 end
 
--- The same clock with the microsecond fraction, in ms (three places): it is
--- the rotation tie-breaker. A smaller fraction vanishes in the `double` of a
--- time in ms (the step there is ~0.00024), and the tie would fall to the
--- alphabetical order of the groups.
+-- Three decimals only: finer digits are lost in a double of epoch ms, and ties fall to group name order.
 local function fineNowMs()
   local t = redis.call('TIME')
   return tonumber(t[1]) * 1000 + tonumber(t[2]) / 1000
@@ -38,10 +31,6 @@ local function schedule(g, s, at)
   redis.call('ZADD', P .. 'ready', 'LT', at, g)
 end
 
--- Wakes an idle worker: now (`now`, score 0) or at the time of the next
--- deferred item (`next`, the earliest known). Two members at most: it does not
--- grow with load, and whoever wakes redoes the `claim`, which says how long to
--- wait. A deferred item due after the one already waiting (`armed`) wakes nobody.
 local function wake(at, now)
   if at <= now then
     redis.call('ZADD', P .. 'wake', 0, 'now')
@@ -60,8 +49,7 @@ local function owns(key, tk)
   return redis.call('HGET', key, 'tk') == tk
 end
 
--- Returns the item to the queue for `at`. The token advances: whoever held it
--- loses the right to `ack`, `fail` and `extend`.
+-- Advancing `tk` revokes the old lease: its holder can no longer ack, fail or extend.
 local function retry(id, ordered, at, inc, now)
   local key = P .. 'item:' .. id
   local f = redis.call('HMGET', key, 'g', 's')

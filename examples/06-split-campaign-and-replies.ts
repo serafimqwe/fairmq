@@ -1,31 +1,7 @@
 /**
- * Campaign and conversation in separate queues, each with ITS OWN bucket per
- * phone number, and the sum of the two below the number's limit.
- *
- * Meta's limit is per phone number (80 messages/s by default; some numbers
- * get more). It is split into two slices, and the math has to add up:
- *
- *   campaign per minute / 60  +  replies per second  ≤  the number's budget
- *
- * Here the budget is 70 of 80 (headroom for what goes out outside the
- * queues, like "typing…"): campaign at 1,800/min (30/s) and replies at 40/s.
- *
- * The bucket holds a BURST on top of the rate, and the burst counts too: in
- * any 1 s window, the number may let out `rate + burst` from each queue.
- * So there are two rules: the STEADY STATE (the sum of the rates) fits the
- * budget, and the WORST second (rates + bursts) fits Meta's limit — the
- * headroom between the two is what pays for the bursts.
- *
- * Scenario 1, a SINGLE queue with one 70/s bucket: within the number, what
- * was ready first goes out first, and the 1,000 templates were ready before
- * the first reply — the conversation waits for the whole campaign.
- * Scenario 2, two queues: the campaign keeps going at 30/s, the conversation
- * goes out at once through its own slice, and the number never exceeds
- * Meta's limit.
- *
- * It is the design of getbots' `campaign` (`CAMPAIGN_RATE_PER_MINUTE`) and
- * `response` (`OUTBOUND_RATE_PER_SECOND`) queues, where the lib came from.
- *
+ * Campaign and replies in separate queues, each with its own bucket per number. Rates fit the
+ * budget (70 of Meta's 80/s) and rates + bursts fit Meta's limit in the worst second.
+ * One shared queue makes replies wait for the whole campaign; two queues do not.
  *   pnpm example examples/06-split-campaign-and-replies.ts
  */
 import { GroupedQueue, startGroupedWorker } from "../src/index.js";

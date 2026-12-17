@@ -7,7 +7,7 @@
 --- @arg cost
 --- @arg ordered
 
--- Puts the item in the queue. Idempotent by id: 0 = already existed, 1 = added.
+-- Idempotent by id: 0 = already existed, 1 = added.
 local id, g, s = ARG.id, ARG.group, ARG.sub
 local key = P .. 'item:' .. id
 if redis.call('EXISTS', key) == 1 then return 0 end

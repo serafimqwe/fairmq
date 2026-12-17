@@ -1,7 +1,6 @@
 --- @include "common"
 
--- Returns: awaiting, deferred, in flight, age of the oldest, groups, and the
--- counters done, dropped, retried, deferred, reaped, stale.
+-- Returns {awaiting, deferred, inflight, oldestMs, groups, done, dropped, retried, deferred, reaped, stale}.
 local now = nowMs()
 local awaiting = redis.call('ZCOUNT', P .. 'enq', '-inf', now)
 local deferred = redis.call('ZCOUNT', P .. 'enq', '(' .. now, '+inf')

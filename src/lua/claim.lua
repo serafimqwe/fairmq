@@ -6,8 +6,7 @@
 --- @arg burst
 --- @arg waiter
 
--- The `claim` for a caller that can wait. `rate` 0 = no bucket; `waiter` '' =
--- nobody arms the wait. Returns what the `claim` function returns.
+-- Returns {waitMs (-1 = queue empty), then per item: id, payload, group, sub, attempts, enq, nb, tk}.
 return claim(
   tonumber(ARG.want),
   tonumber(ARG.lease),

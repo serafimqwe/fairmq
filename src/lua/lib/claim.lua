@@ -1,16 +1,10 @@
 --- @include "common"
 
--- The `claim` of `want` items. Returns the flat list with how long to wait in
--- front (ms until the next group is ready; -1 = nothing in the queue) and, per
--- item: id, payload, group, subgroup, attempts, enqueued at, ready at, token.
--- `waiter` is the worker that will wait if fewer than `want` come ('' = someone
--- without an id, who does not arm); `nil` = the caller is busy and does not
--- wait, and the wait math (and the notice to another idle worker) is skipped.
+-- `waiter`: a worker id arms the wait, '' waits without arming, nil = busy caller (no wait math).
 local function claim(want, lease, ordered, rate, burst, waiter)
   local fine = fineNowMs()
   local now = math.floor(fine)
-  -- A group served in this claim goes behind those not yet served, but stays
-  -- eligible within it: the window covers this claim's steps.
+  -- Groups served in this claim go to the back but stay eligible until its last step.
   local window = string.format('%.3f', fine + (want + 1) / 1000)
   local out = {}
   local got = 0
@@ -91,8 +85,7 @@ local function claim(want, lease, ordered, rate, burst, waiter)
     if #head > 0 then
       waitMs = math.max(0, math.ceil(tonumber(head[2]) - now))
       if got >= want then
-        -- Full, will not wait: whatever is ready or about to come due is
-        -- flagged for another idle worker.
+        -- This caller won't wait: hand what comes due next to an idle worker.
         wake(now + waitMs, now)
       elseif waitMs > 0 and waiter ~= '' then
         redis.call('SET', P .. 'armed', (now + waitMs) .. '|' .. waiter, 'PX', waitMs + 1000)

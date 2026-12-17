@@ -1,14 +1,6 @@
 /**
- * Defer without spending an attempt, and keep the step: the handler throws
- * `GroupedDefer`.
- *
- * - The provider answers 429 with `Retry-After: 1`: the item goes back to the
- *   queue for 1 s, without counting as a failure — it is not the item's fault.
- * - A multi-step item (send three bubbles with a pause between them) swaps
- *   its `payload` when deferring, and the next run resumes from the step
- *   where it stopped instead of resending what already went out. The
- *   worker's slot stays free during the pause.
- *
+ * `GroupedDefer`: a 429 `Retry-After` requeues without spending an attempt, and a multi-step
+ * item swaps its `payload` to resume from its step. The slot stays free during the pause.
  *   pnpm example examples/05-defer-and-steps.ts
  */
 import { GroupedDefer, GroupedQueue, startGroupedWorker } from "../src/index.js";
