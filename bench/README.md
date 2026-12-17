@@ -38,6 +38,7 @@ BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml run --rm
 | `--force`            | off                                                                     | run on a machine more than 10% off its calibration baseline, and mark the session uncalibrated   |
 | `--update-baseline`  | off                                                                     | calibrate, write the numbers as this machine's baseline, and stop                                |
 | `--valkey-container` | `$BENCH_VALKEY_CONTAINER`, else the container publishing the URL's port | where `docker exec` runs `valkey-benchmark`                                                      |
+| `--sweep-workers`    | off                                                                     | one driver and one workload with more and more worker processes: the [ceiling](#ceiling)         |
 
 | Variable                  | Default in `compose.yml` | What                                    |
 | ------------------------- | ------------------------ | --------------------------------------- |
@@ -78,6 +79,29 @@ BENCH_MACHINE=homelab-vm pnpm bench --update-baseline
 `env.json` keeps the result (`calibration.set`, `calibration.get`, each run, the baseline and the
 change), `summary.md` shows it under the session title, and `compare.ts` warns, without failing,
 when the two sessions' calibrations are more than 10% apart.
+
+## Ceiling
+
+A queue's keys share one hash tag, so one queue lives in one slot and runs on one Valkey core
+(#29). `--sweep-workers` finds where that stops scaling: it runs one workload with each process
+count in turn (concurrency per process unchanged), `--rounds` rounds per step, and stops at the
+first step whose median items/s is less than 5% above the best median so far.
+
+```bash
+BENCH_MACHINE=homelab-vm BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml \
+  run --rm bench --drivers fairqueue --workloads drain-unordered \
+  --sweep-workers 1,2,4,6,8,12,16,24 --rounds 5
+```
+
+The workers share `BENCH_WORKER_CPUS` at every step: give them enough cores that the client is not
+what runs out first.
+
+Each step's runs are saved as `drain-unordered-p<processes>`; `ceiling.json` and the end of
+`summary.md` hold, per step, the median (min–max) items/s, the gain over the previous step,
+Valkey's CPU over the run's wall time as % of one core, and the client CPU per 1k items. The
+best step is the ceiling. If the steps run out before the gain falls under 5%, the summary says
+it is not a ceiling yet; a step that does not finish every round also ends the sweep. A ceiling
+with Valkey near 100% of a core is the server's; one well below it is the client machine's.
 
 ## Results
 

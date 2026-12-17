@@ -72,6 +72,16 @@ Normalized metrics come first in every report: they depend much less on the mach
 - **`produce`**: 100k adds with no workers, in three variants: `produce-single` (one add per item, 2,000 in flight), `produce-batch-100` and `produce-batch-1000` (the library's batch API, that many items per call, still 2,000 items in flight). The batched variants require `batchAdd`; a library without a documented batch API reports them as not supported. Reported: adds/s, Valkey CPU ms / 1k adds, commands / add, and the longest single command (`SLOWLOG`, threshold 0.1 ms; "none over 0.1 ms" when nothing reached it). **Good:** batching cuts Valkey CPU / 1k adds several times over without a single command long enough to stall other clients (a few ms at most).
 - **`steady-latency`**: an open loop at a fixed rate for 30 s, in two variants: 50% (`steady-latency-50`) and 80% (`steady-latency-80`) of the library's own median `drain-unordered` throughput in the same session (when the session doesn't include `drain-unordered`, one unrecorded calibration run of it). The producer sends each item at its scheduled time without waiting for earlier adds, and latency is measured from that scheduled time, so a queue that falls behind shows it in the latency instead of slowing the producer down (coordinated omission). The run ends once every scheduled item is done; `schedule.maxLagMs` is how late the producer itself ever was. **Good:** at 50%, p99 within a few times `workMs`; at 80%, a p99 that is higher but bounded, not growing for the whole run.
 
+### One queue's ceiling
+
+Every key of a queue shares one hash tag, so a queue is served by one Valkey core whatever the
+number of workers. `--sweep-workers` measures where that stops: `drain-unordered` with 1, 2, 4,
+6, 8, 12, 16, 24 worker processes (64 slots each), 5 rounds per step, stopping at the first step
+whose median throughput is under 5% above the best median so far: "stops growing" is a gain
+smaller than the rounds' usual spread. The ceiling is the best step; it is reported with Valkey's
+CPU (Δ `used_cpu_*` / the run's wall time, as % of one core), which says whether the server or
+the client machine is the limit.
+
 ## Layout
 
 ```

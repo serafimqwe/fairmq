@@ -82,6 +82,8 @@ export interface SessionArgs {
   full: boolean;
   workloads: Array<string>;
   url: string;
+  /** `--sweep-workers`: the process counts tried, in order; null for a regular session. */
+  sweepWorkers: Array<number> | null;
 }
 
 /** The best-effort record when there is no `check.sh`. */
