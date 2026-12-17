@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@jacksonserafim/fairqueue": "workspace:*",
+    "bullmq": "6.7.15",
     "hdr-histogram-js": "3.0.1",
     "ioredis": "5.10.1",
     "tsx": "4.23.16"
