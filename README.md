@@ -372,9 +372,11 @@ harness: median of three alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 
 | 256 idle slots, calls/s            | ~61                     | 0.8                                      |
 
 The cost shows up in draining the unordered queue: −14% throughput and +26% CPU
-per item, from the owner token, the counters and the rotation's microsecond
-clock. The number of commands per item is the same; what grew was the Lua
-around them. A deferred item costs ~4 scripts, versus 3.3 before: waking
+per item. A profile (#28) shows the owner token, the counters and the
+rotation's microsecond clock cost little; most of it is claiming one item per
+script (`ackAndPoll`) where `d8b0b36` claimed a batch per free slot set, so the
+claim's fixed cost is paid per item. #28 cut three commands per item, about
+6% of that CPU. A deferred item costs ~4 scripts, versus 3.3 before: waking
 at the right time is one more round trip than waking every 100 ms. The raw
 results are in `bench/results/` (`before-*.json`, `after-*.json`).
 

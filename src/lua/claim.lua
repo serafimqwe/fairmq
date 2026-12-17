@@ -13,5 +13,6 @@ return claim(
   ARG.ordered,
   tonumber(ARG.rate),
   tonumber(ARG.burst),
-  ARG.waiter
+  ARG.waiter,
+  fineNowMs()
 )
