@@ -1,8 +1,8 @@
 --- @include "common"
 
 -- `waiter`: a worker id arms the wait, '' waits without arming, nil = busy caller (no wait math).
-local function claim(want, lease, ordered, rate, burst, waiter)
-  local fine = fineNowMs()
+-- `fine`: the caller's `fineNowMs()`, so a script that already read `TIME` doesn't read it again.
+local function claim(want, lease, ordered, rate, burst, waiter, fine)
   local now = math.floor(fine)
   -- Groups served in this claim go to the back but stay eligible until its last step.
   local eligibleUntil = string.format('%.3f', fine + (want + 1) / 1000)
