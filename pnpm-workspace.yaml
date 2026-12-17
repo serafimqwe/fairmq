@@ -1,0 +1,6 @@
+packages:
+  - docs
+
+# A release must be a day old before pnpm installs it: most compromised
+# versions are caught and pulled within that window.
+minimumReleaseAge: 1440
