@@ -26,6 +26,28 @@ services:
       interval: 1s
       retries: 30
 
+  # valkey-benchmark on Valkey's network and cores, before the session (#9). The flags and the 3 runs
+  # must match CALIBRATION_ARGS and CALIBRATION_RUNS in lib/calibration.ts (a test checks).
+  calibrate:
+    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
+    profiles: [bench]
+    depends_on:
+      valkey:
+        condition: service_healthy
+    network_mode: service:valkey
+    cpuset: ${BENCH_VALKEY_CPUS:-0-1}
+    volumes:
+      - calibration:/calibration
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        rm -f /calibration/valkey-benchmark.txt &&
+        for run in 1 2 3; do
+        valkey-benchmark -h 127.0.0.1 -p 6379 -t set,get -n 1000000 -P 16 -c 50 -d 3 -r 100000 --seed 1 -q || exit 1;
+        done > /calibration/valkey-benchmark.tmp &&
+        mv /calibration/valkey-benchmark.tmp /calibration/valkey-benchmark.txt
+
   bench:
     # node:22-bookworm-slim, pinned by digest; Debian ships `taskset`, which pins the workers.
     image: node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
@@ -33,6 +55,8 @@ services:
     depends_on:
       valkey:
         condition: service_healthy
+      calibrate:
+        condition: service_completed_successfully
     cpuset: ${BENCH_CLIENT_CPUS:-2-7}
     working_dir: /repo
     environment:
@@ -40,6 +64,9 @@ services:
       BENCH_VALKEY_CPUS: ${BENCH_VALKEY_CPUS:-0-1}
       BENCH_WORKER_CPUS: ${BENCH_WORKER_CPUS:-2-5}
       BENCH_ORCHESTRATOR_CPUS: ${BENCH_ORCHESTRATOR_CPUS:-6-7}
+      BENCH_CALIBRATION_FILE: /calibration/valkey-benchmark.txt
+      # The calibration baseline's key; a container's own hostname changes every run.
+      BENCH_MACHINE: ${BENCH_MACHINE:-}
       # The image has no git, and a worktree's .git points outside the mount.
       BENCH_GIT_SHA: ${BENCH_GIT_SHA:-}
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
@@ -53,6 +80,7 @@ services:
       - node_modules:/repo/node_modules
       - bench_node_modules:/repo/bench/node_modules
       - docs_node_modules:/repo/docs/node_modules
+      - calibration:/calibration:ro
     entrypoint:
       - sh
       - -c
@@ -60,6 +88,7 @@ services:
       - bench
 
 volumes:
+  calibration:
   node_modules:
   bench_node_modules:
   docs_node_modules:

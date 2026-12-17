@@ -28,6 +28,8 @@ jobs:
     env:
       REDIS_URL: redis://127.0.0.1:6390
       VALKEY: fq-bench-${{ github.run_id }}
+      # run.ts calibrates with valkey-benchmark inside this container (#9).
+      BENCH_VALKEY_CONTAINER: fq-bench-${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
