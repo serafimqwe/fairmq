@@ -1,0 +1,16 @@
+{
+  "name": "fairqueue-bench",
+  "private": true,
+  "description": "Comparative benchmark: one driver per queue library, one file per workload.",
+  "type": "module",
+  "scripts": {
+    "bench": "tsx run.ts",
+    "compare": "tsx compare.ts"
+  },
+  "dependencies": {
+    "@jacksonserafim/fairqueue": "workspace:*",
+    "hdr-histogram-js": "3.0.1",
+    "ioredis": "5.10.1",
+    "tsx": "4.23.16"
+  }
+}

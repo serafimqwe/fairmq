@@ -1,0 +1,121 @@
+# fairqueue benchmark
+
+Every queue library behind one driver interface, every scenario in one workload file, every run
+saved with the configuration that produced it. The method, its fairness rules and its metrics are
+in [METHODOLOGY.md](METHODOLOGY.md); this page says how to run it and how the code is laid out.
+
+`bench/` is its own pnpm workspace package (`fairqueue-bench`), so the libraries it compares
+against never enter fairqueue's `package.json`. It runs fairqueue's source through the
+`workspace:*` link (the root `tsconfig.json` maps the package name to `src/`).
+
+## Run it
+
+On a laptop, with Valkey in Docker and the harness on the host (no pinning on macOS):
+
+```bash
+docker compose -f bench/compose.yml up -d valkey   # Valkey 8, pinned by digest, on 127.0.0.1:6390
+pnpm bench                                          # all drivers, all workloads, 5 rounds
+pnpm bench --workloads drain-ordered --rounds 1 --scale 0.1   # a quick smoke run
+docker compose -f bench/compose.yml down
+```
+
+With every role on its own cores (Linux, or best-effort inside Docker's VM on macOS):
+
+```bash
+BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml run --rm bench
+```
+
+| Option        | Default                    | What                                                  |
+| ------------- | -------------------------- | ----------------------------------------------------- |
+| `--drivers`   | every driver               | comma-separated driver names                          |
+| `--workloads` | every file in `workloads/` | comma-separated workload keys                         |
+| `--rounds`    | 5                          | interleaved rounds per workload                       |
+| `--scale`     | 1                          | multiplies item counts and durations (for smoke runs) |
+| `--out`       | `results/<date>-<sha>/`    | the session directory                                 |
+| `--url`       | `$REDIS_URL` or `:6390`    | the Valkey to measure; it is flushed before every run |
+
+| Variable                  | Default in `compose.yml` | What                                    |
+| ------------------------- | ------------------------ | --------------------------------------- |
+| `BENCH_VALKEY_CPUS`       | `0-1`                    | Valkey's cpuset                         |
+| `BENCH_CLIENT_CPUS`       | `2-7`                    | the bench container's cpuset            |
+| `BENCH_WORKER_CPUS`       | `2-5`                    | worker processes, pinned with `taskset` |
+| `BENCH_ORCHESTRATOR_CPUS` | `6-7`                    | the orchestrator and producer           |
+| `BENCH_VALKEY_MAXMEMORY`  | `4gb`                    | Valkey's fixed `maxmemory`              |
+| `BENCH_VALKEY_PORT`       | `6390`                   | the host port Valkey listens on         |
+
+Pinning needs Linux and `taskset`; elsewhere the session still runs and `env.json` records
+`pinning.applied: false`.
+
+## Results
+
+A session writes `results/<date>-<sha>/`:
+
+- `env.json`: git SHA, Node, Valkey version and settings, every driver's version, the cores
+  given to each role and whether pinning was applied, and the machine (from `env/check.sh` when
+  it exists, otherwise what the harness can see).
+- `runs/<workload>.<driver>.r<round>.json`: one raw result per run, every metric below.
+- `summary.md`: per workload and driver, the median and min–max of each headline metric; a
+  spread over 10% of the median is marked ⚠.
+
+| Field                                        | Metric (see METHODOLOGY.md)                                      |
+| -------------------------------------------- | ---------------------------------------------------------------- |
+| `valkey.cpuMsPer1k`                          | Valkey CPU ms / 1k items                                         |
+| `valkey.commandsPerItem`, `valkey.calls`     | every `cmdstat_*` call, including the ones a Lua script makes    |
+| `valkey.scriptsPerItem`                      | `EVAL`/`EVALSHA`/`FCALL` calls: round trips for a script library |
+| `valkey.netBytesPerItem`                     | network bytes / item                                             |
+| `client.cpuMsPer1k`                          | Σ `process.cpuUsage()` of the worker processes                   |
+| `throughput`, `seconds`                      | items / (last handler end − first handler start)                 |
+| `latencyMs` (`p50` … `max`, `hdr`)           | handler start − due time; `hdr` is the HdrHistogram, base64      |
+| `orderViolations`                            | ordered workloads                                                |
+| `rate` (`min`/`avg`/`max`, `maxIn1s`)        | rate-limited workloads                                           |
+| `valkey.commandsPerSecond`, `cpuMsPerSecond` | per wall-clock second, for `idle`                                |
+
+A workload a driver lacks a feature for is written as `{ "supported": false, "missing": [...],
+"docs": {...} }`, never measured through a workaround.
+
+CI (`.github/workflows/bench.yml`) runs a fairqueue-only session into `results/ci/` and
+`compare.ts` fails it when a median regresses past its tolerance against the previous run on
+`main`, or on any order violation, missed rate or unfinished drain.
+
+## How a run goes
+
+For each workload, `run.ts` runs every driver in 5 rounds, rotating the order (A B, B A…). Each
+run:
+
+1. resets Valkey (`FLUSHALL`, `SCRIPT FLUSH`, `CONFIG RESETSTAT`);
+2. forks the worker processes, which load the driver;
+3. warms up on a separate queue with 10% of the workload, then stops the workers' queue but keeps
+   the processes, so the JIT and the script cache stay warm;
+4. queues the backlog (if any), snapshots `INFO`, starts the workers on the measured queue, feeds
+   the live items (if any), and waits for the duration or for every item to finish;
+5. snapshots `INFO` again, stops the workers and collects their CPU time and item timings.
+
+Without a backlog, the first snapshot comes after the workers start, so `idle` measures waiting,
+not connecting.
+
+## Layout
+
+| Path                        | What                                                              |
+| --------------------------- | ----------------------------------------------------------------- |
+| `drivers/types.ts`          | the `Driver` interface: features, producer, worker                |
+| `drivers/index.ts`          | every driver by name: `DRIVER_NAMES` and a `case` in `loadDriver` |
+| `drivers/payload.ts`        | the payload all drivers store (sequence and due time)             |
+| `drivers/<library>/`        | the driver and its committed configuration                        |
+| `workloads/<key>.json`      | one scenario each; `requires` lists the features it needs         |
+| `run.ts`                    | the command line: a session → `results/`                          |
+| `lib/session.ts`            | the orchestrator: rounds, fresh state, warm-up, metrics per run   |
+| `lib/worker.ts`, `procs.ts` | the forked worker process and the orchestrator's handle on it     |
+| `lib/metrics.ts`            | INFO deltas, HdrHistogram latency, order, rate                    |
+| `lib/env.ts`, `pinning.ts`  | `env.json` and `taskset` pinning                                  |
+| `compare.ts`                | CI's regression gate                                              |
+| `compose.yml`               | Valkey and the harness on separate cpusets                        |
+
+### Adding a driver
+
+1. Add the library to this package's `package.json` with an exact version (never to the root).
+2. Write `drivers/<library>/driver.ts` exporting a `Driver`: map `QueueSpec` to the library's
+   options, store `encodePayload(item)` and call `handle(decodePayload(...))` for every item, so
+   every library runs the same handler and is timed the same way.
+3. Declare only the features the library documents in `supports`, with a link per feature in
+   `docs`; commit its settings next to it, with the reason for each choice the docs leave open.
+4. Register it in `drivers/index.ts`: its name in `DRIVER_NAMES` and a `case` in `loadDriver`.

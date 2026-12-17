@@ -357,10 +357,11 @@ Details and the key model in [`src/lua/README.md`](src/lua/README.md).
 
 ## Performance
 
-`pnpm bench <label> [scenario…]` (`bench/load.ts`) starts worker
-processes against an empty Valkey and measures, from outside, throughput, scripts per item, Valkey
-CPU, deferred-item delay, order and per-group rate. Median of three
-alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 processes × 64 slots:
+`pnpm bench` ([`bench/`](bench/README.md)) starts worker
+processes against an empty Valkey and measures, from outside, throughput, commands per item, Valkey
+and client CPU, latency from the due time, order and per-group rate, following
+[the methodology](bench/METHODOLOGY.md). The table below was measured with the previous
+harness: median of three alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 processes × 64 slots:
 
 | Scenario                           | Before (`d8b0b36`)      | Now                                      |
 | ---------------------------------- | ----------------------- | ---------------------------------------- |
@@ -375,7 +376,7 @@ per item, from the owner token, the counters and the rotation's microsecond
 clock. The number of commands per item is the same; what grew was the Lua
 around them. A deferred item costs ~4 scripts, versus 3.3 before: waking
 at the right time is one more round trip than waking every 100 ms. The raw
-results are in `bench/results/`.
+results are in `bench/results/` (`before-*.json`, `after-*.json`).
 
 ### Producing in bulk: `addMany`
 

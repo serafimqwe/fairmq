@@ -51,6 +51,21 @@ importers:
         specifier: ^4.1.0
         version: 4.1.12(@types/node@25.9.13)(@vitest/coverage-v8@4.1.12)(vite@8.4.4(@types/node@25.9.13)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
 
+  bench:
+    dependencies:
+      '@jacksonserafim/fairqueue':
+        specifier: workspace:*
+        version: link:..
+      hdr-histogram-js:
+        specifier: 3.0.1
+        version: 3.0.1
+      ioredis:
+        specifier: 5.10.1
+        version: 5.10.1
+      tsx:
+        specifier: 4.23.16
+        version: 4.23.16
+
   docs:
     devDependencies:
       typedoc:
@@ -146,6 +161,9 @@ packages:
   '@algolia/requester-node-http@5.68.0':
     resolution: {integrity: sha512-snOYQEV3H6J0CRcrIFXwMeDs+KhlCV8zBAW4bcupCE+JpxqaOE6OhGPQP4Q+xUH3sv7Gv5ZfMnJR0bfmmAtgrA==}
     engines: {node: '>= 14.0.0'}
+
+  '@assemblyscript/loader@0.19.23':
+    resolution: {integrity: sha512-ulkCYfFbYj01ie1MDOyxv2F6SpRN1TOj7fQxbP07D6HmeR+gr2JLSmINKjga2emB+b1L2KGrFKBTc+e00p54nw==}
 
   '@babel/helper-string-parser@7.29.20':
     resolution: {integrity: sha512-sPRQqeKNPZPktD7DhGmytVyH0Ay2SSAMww5db18ElaHSYjeQAJU6sDteBQSNRK9lJyOMPReVD5AzsFDAE2vhew==}
@@ -1831,6 +1849,10 @@ packages:
   hast-util-whitespace@3.0.0:
     resolution: {integrity: sha512-88JUN06ipLwsnv+dVn+OIYOvAuvBMy/Qoi6O7mQHxdPXpjy+Cd6xRkWwux7DKO+4sYILtLBRIKgsdpS2gQc7qw==}
 
+  hdr-histogram-js@3.0.1:
+    resolution: {integrity: sha512-l3GSdZL1Jr1C0kyb461tUjEdrRPZr8Qry7jByltf5JGrA0xvqOSrxRBfcrJqqV/AMEtqqhHhC6w8HW0gn76tRQ==}
+    engines: {node: '>=14'}
+
   hookable@5.5.3:
     resolution: {integrity: sha512-Yc+BQe8SvoXH1643Qez1zqLRmbA5rCL+sSmk6TVos0LWVfNIB7PGncdlId77WzLGSIB5KaWgTaNTs2lNVEI6VQ==}
 
@@ -2080,6 +2102,9 @@ packages:
         optional: true
       vite-plus:
         optional: true
+
+  pako@1.0.11:
+    resolution: {integrity: sha512-4hLB8Py4zZce5s4yd9XzopqwVv/yGNhV1Bl8NTmCq1763HeK2+EwVTv+leGeL13Dnh2wfbqowVPXCIO0z4taYw==}
 
   pathe@2.0.3:
     resolution: {integrity: sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w==}
@@ -2656,6 +2681,8 @@ snapshots:
   '@algolia/requester-node-http@5.68.0':
     dependencies:
       '@algolia/client-common': 5.68.0
+
+  '@assemblyscript/loader@0.19.23': {}
 
   '@babel/helper-string-parser@7.29.20': {}
 
@@ -3896,6 +3923,12 @@ snapshots:
     dependencies:
       '@types/hast': 3.0.5
 
+  hdr-histogram-js@3.0.1:
+    dependencies:
+      '@assemblyscript/loader': 0.19.23
+      base64-js: 1.5.1
+      pako: 1.0.11
+
   hookable@5.5.3: {}
 
   html-escaper@2.0.2: {}
@@ -4148,6 +4181,8 @@ snapshots:
       '@oxlint/binding-win32-ia32-msvc': 1.98.0
       '@oxlint/binding-win32-x64-msvc': 1.98.0
       oxlint-tsgolint: 7.0.2009
+
+  pako@1.0.11: {}
 
   pathe@2.0.3: {}
 
