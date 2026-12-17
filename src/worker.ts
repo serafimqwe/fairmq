@@ -69,6 +69,8 @@ export interface GroupedWorkerOptions {
   drainTimeoutMs?: number;
 }
 
+const DEFER_BRAND = Symbol.for("fairqueue.GroupedDefer");
+
 /**
  * Return the item to the queue `delayMs` from now: the handler throws this.
  * Without `countAttempt` it is a deferral (spends no attempt); with it, a retry
@@ -76,11 +78,19 @@ export interface GroupedWorkerOptions {
  * is how a multi-step item keeps the step where it stopped.
  */
 export class GroupedDefer extends Error {
+  /** A global symbol, so the check holds across two installed copies of fairqueue. */
+  readonly [DEFER_BRAND] = true;
+
   constructor(
     readonly delayMs: number,
     readonly opts: { countAttempt?: boolean; payload?: string } = {},
   ) {
     super(`deferred ${delayMs}ms`);
+  }
+
+  /** Whether `value` is a `GroupedDefer`, from this copy of fairqueue or another. */
+  static is(value: unknown): value is GroupedDefer {
+    return typeof value === "object" && value !== null && DEFER_BRAND in value;
   }
 }
 
@@ -200,8 +210,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       return "done";
     } catch (error) {
       const tries = item.attempts + 1;
-      // oxlint-disable-next-line @nkzw/no-instanceof -- GroupedDefer is this package's own class
-      if (error instanceof GroupedDefer) {
+      if (GroupedDefer.is(error)) {
         const countAttempt = error.opts.countAttempt === true;
         if (countAttempt && tries >= opts.maxAttempts) {
           log.error({ err: error, itemId: item.id, attempts: tries }, "grouped item dropped");
