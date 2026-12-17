@@ -1,0 +1,92 @@
+name: bench
+
+# Runs on the maintainer's self-hosted runner: stable hardware is what makes
+# run-to-run numbers comparable. Only trusted code reaches it — pushes to
+# main, the nightly schedule and manual runs; never a pull request.
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "bench/**", "package.json", "pnpm-lock.yaml"]
+  schedule:
+    - cron: "17 3 * * *" # nightly, 03:17 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    if: github.repository == 'serafimqwe/fairqueue'
+    runs-on: [self-hosted, linux, fairqueue-bench]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # to download the previous run's results
+    env:
+      REDIS_URL: redis://127.0.0.1:6390
+      VALKEY: fq-bench-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+
+      # Valkey pinned to two cores, so the numbers don't move with whatever
+      # else the host is doing.
+      - name: start Valkey
+        run: |
+          docker run -d --rm --name "$VALKEY" --cpus 2 -p 127.0.0.1:6390:6379 \
+            valkey/valkey:8-alpine valkey-server --maxmemory-policy noeviction --save "" --appendonly no
+          until docker exec "$VALKEY" valkey-cli ping | grep -q PONG; do sleep 0.2; done
+
+      # Three runs; the comparison uses the median of each metric.
+      - run: for i in 1 2 3; do pnpm bench "ci-$i"; done
+
+      - name: find the previous bench run on main
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const url = `https://api.github.com/repos/${process.env.REPO}/actions/workflows/bench.yml/runs?branch=main&status=success&per_page=1`;
+            fetch(url, { headers: { authorization: `Bearer ${process.env.GH_TOKEN}` } })
+              .then((r) => r.json())
+              .then((d) => console.log(`run-id=${d.workflow_runs?.[0]?.id ?? ""}`));
+          ' >> "$GITHUB_OUTPUT"
+
+      - if: steps.previous.outputs.run-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bench-results
+          path: baseline
+          run-id: ${{ steps.previous.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: compare with the previous run
+        run: |
+          set -o pipefail
+          shopt -s nullglob
+          args=(--current bench/results/ci-*.json)
+          baseline=(baseline/ci-*.json)
+          if [ ${#baseline[@]} -gt 0 ]; then args+=(--baseline "${baseline[@]}"); fi
+          pnpm exec tsx bench/compare.ts "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Uploaded even when the comparison fails, so the numbers can be inspected;
+      # only a successful run becomes the next baseline.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-results
+          path: bench/results/ci-*.json
+          retention-days: 90
+
+      - if: always()
+        run: docker rm -f "$VALKEY" || true
