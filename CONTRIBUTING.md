@@ -51,6 +51,18 @@ keyspace-wide or admin commands, keys built from the queue prefix, bounded
 ranges. To skip an advisory that doesn't apply, add it to
 `osv-scanner.toml` with a reason and an `ignoreUntil` date.
 
+### Comments
+
+Names say what the code does. A comment says **why**, and only when the code
+can't: a constraint, a trade-off, a non-obvious invariant. Keep it to one
+line, two at most; when a comment explains _what_, rename instead.
+
+- JSDoc on the public API is the API reference: say what the caller needs, briefly.
+- Open work goes in an issue, not in a `TODO`.
+- Mark a line you must not commit with `@nocommit`; lint fails on it.
+
+`pnpm lint` enforces the length (`tools/check-comments.ts`) and the markers.
+
 ## Where things live
 
 | Path             | What                                                                                   |

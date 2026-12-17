@@ -23,8 +23,8 @@ export default defineConfig({
     "max-params": ["error", 5],
     "max-nested-callbacks": ["error", 3],
     "max-lines": ["error", { max: 500, skipBlankLines: true, skipComments: true }],
-    // Open work goes in an issue, not in a comment.
-    "no-warning-comments": ["error", { terms: ["todo", "fixme", "xxx", "hack"] }],
+    // Open work goes in an issue; `@nocommit` marks a line that must not be committed.
+    "no-warning-comments": ["error", { terms: ["todo", "fixme", "xxx", "hack", "@nocommit"] }],
   },
   overrides: [
     {
