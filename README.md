@@ -53,6 +53,10 @@ const queue = new GroupedQueue(redis, {
 });
 
 await queue.add({ id: "msg-1", group: "phone-1", sub: "conversation-9", payload: "{}" });
+// bulk producers (a campaign, a backfill): one script run per 500 items
+await queue.addMany(
+  messages.map((m) => ({ id: m.id, group: m.phone, sub: m.conv, payload: m.id })),
+);
 
 const worker = startGroupedWorker({
   queue,
@@ -314,6 +318,27 @@ clock. The number of commands per item is the same; what grew was the Lua
 around them. A deferred item costs ~4 scripts, versus 3.3 before: waking
 at the right time is one more round trip than waking every 100 ms. The raw
 results are in `bench/results/`.
+
+### Producing in bulk: `addMany`
+
+`addMany` runs one script per chunk: `TIME` is read once and `wake` touched
+once for the whole chunk. 100k items into an ordered queue (1,000 groups,
+10,000 subgroups), from one connection, median of three rounds. Measured on
+a laptop (M5 Pro, Valkey 8 in Docker, other containers running); it will be
+redone on the reference runner:
+
+| Producer               | adds/s  | Valkey CPU / 1k adds | Script, mean | Longest script (`SLOWLOG`) |
+| ---------------------- | ------- | -------------------- | ------------ | -------------------------- |
+| `add`, one at a time   | 11.2k/s | 15.0 ms              | 10 µs        | 3.2 ms                     |
+| `add`, 64 in flight    | 87.4k/s | 8.8 ms               | 9 µs         | 0.6 ms                     |
+| `addMany`, chunk 100   | 214k/s  | 3.3 ms               | 0.3 ms       | 1.1 ms                     |
+| `addMany`, chunk 500   | 265k/s  | 3.0 ms               | 1.4 ms       | 2.5 ms                     |
+| `addMany`, chunk 1,000 | 285k/s  | 2.9 ms               | 2.7 ms       | 4.6 ms                     |
+| `addMany`, chunk 2,000 | 279k/s  | 3.0 ms               | 5.7 ms       | 8.3 ms                     |
+
+The chunk is 500: past it the CPU per add stays flat and each script only
+blocks Valkey longer. A list longer than that goes as several scripts, one
+after the other.
 
 ## Status
 

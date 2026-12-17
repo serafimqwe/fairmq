@@ -89,6 +89,7 @@ type ScriptList = Array<string | number>;
 
 export interface GroupedRedis extends Redis {
   gqAdd(prefix: string, ...args: Array<string>): Promise<number>;
+  gqAddMany(prefix: string, ...args: Array<string>): Promise<Array<number>>;
   gqClaim(prefix: string, ...args: Array<string>): Promise<ScriptList>;
   gqAck(prefix: string, ...args: Array<string>): Promise<number>;
   gqAckClaim(prefix: string, ...args: Array<string>): Promise<ScriptList>;
@@ -111,6 +112,9 @@ function scriptArgv<N extends ScriptName>(
   const names: ReadonlyArray<keyof ArgsOf<N>> = SCRIPTS[name].args;
   return [...names.map((key) => String(values[key])), ...rest];
 }
+
+// Past 500 items a chunk saves no CPU per add and only blocks Valkey longer (README, Performance).
+const ADD_MANY_CHUNK = 500;
 
 /** The scripts registered on a client; one client serves every queue. */
 export function defineGroupedCommands(client: Redis): GroupedRedis {
@@ -143,17 +147,31 @@ export class GroupedQueue {
   async add(input: GroupedAddInput): Promise<boolean> {
     const added = await this.redis.gqAdd(
       this.prefix,
-      ...scriptArgv("add", {
-        id: input.id,
-        group: input.group,
-        sub: input.sub,
-        payload: input.payload,
-        delayMs: Math.max(0, Math.round(input.delayMs ?? 0)),
-        cost: input.cost ?? 1,
-        ordered: this.orderedFlag,
-      }),
+      ...scriptArgv("add", { ...itemArgs(input), ordered: this.orderedFlag }),
     );
     return added === 1;
+  }
+
+  /**
+   * `add` for many items, one script run per chunk of 500; the results come back in input
+   * order. Not all-or-nothing: if it fails midway, the items already written stay, and calling
+   * it again with the same list is safe, since each item is idempotent by id.
+   */
+  async addMany(inputs: ReadonlyArray<GroupedAddInput>): Promise<Array<boolean>> {
+    const added: Array<boolean> = [];
+    // One chunk at a time: two items of a subgroup in different chunks keep their order.
+    for (let start = 0; start < inputs.length; start += ADD_MANY_CHUNK) {
+      const items = inputs.slice(start, start + ADD_MANY_CHUNK).flatMap((input) => {
+        const a = itemArgs(input);
+        return [a.id, a.group, a.sub, a.payload, String(a.delayMs), String(a.cost)];
+      });
+      const flags = await this.redis.gqAddMany(
+        this.prefix,
+        ...scriptArgv("addMany", { ordered: this.orderedFlag }, items),
+      );
+      added.push(...flags.map((flag) => flag === 1));
+    }
+    return added;
   }
 
   async claim(max: number): Promise<Array<GroupedItem>> {
@@ -335,6 +353,17 @@ export class GroupedQueue {
   get wakeKey(): string {
     return `${this.prefix}wake`;
   }
+}
+
+function itemArgs(input: GroupedAddInput) {
+  return {
+    id: input.id,
+    group: input.group,
+    sub: input.sub,
+    payload: input.payload,
+    delayMs: Math.max(0, Math.round(input.delayMs ?? 0)),
+    cost: input.cost ?? 1,
+  };
 }
 
 const FIELDS_PER_ITEM = 8;

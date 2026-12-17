@@ -1,0 +1,18 @@
+--- @include "common"
+
+-- Idempotent by id: nil when the item already exists, else when it becomes ready.
+local function addItem(id, g, s, payload, delayMs, cost, ordered, now)
+  local key = P .. 'item:' .. id
+  if redis.call('EXISTS', key) == 1 then return nil end
+  local at = now + tonumber(delayMs)
+  redis.call('HSET', key, 'p', payload, 'g', g, 's', s, 'att', 0, 'c', cost, 'nb', at, 'enq', now)
+  redis.call('ZADD', P .. 'enq', at, id)
+  local len = redis.call('RPUSH', subKey(g, s), id)
+  if len == 1 then
+    schedule(g, s, at)
+  elseif ordered ~= '1' then
+    redis.call('ZADD', P .. 'subs:' .. g, 'NX', at, s)
+    redis.call('ZADD', P .. 'ready', 'LT', at, g)
+  end
+  return at
+end
