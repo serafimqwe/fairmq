@@ -1,6 +1,5 @@
 /** fairqueue, the library under test: the commit checked out, through the `workspace:*` link. */
 import { readFileSync } from "node:fs";
-import { Redis } from "ioredis";
 import {
   defineGroupedCommands,
   GroupedQueue,
@@ -8,6 +7,8 @@ import {
   startGroupedWorker,
 } from "@jacksonserafim/fairqueue";
 import type { GroupedQueueOptions, GroupedRedis } from "@jacksonserafim/fairqueue";
+import { connectRedis } from "../connection.js";
+import type { ConnectionRole } from "../connection.js";
 import { decodePayload, encodePayload } from "../payload.js";
 import type { Driver, QueueSpec } from "../types.js";
 import { FAIRQUEUE_CONFIG } from "./config.js";
@@ -33,8 +34,8 @@ function queueOptions(spec: QueueSpec): GroupedQueueOptions {
   return options;
 }
 
-async function connect(url: string): Promise<GroupedRedis> {
-  const redis = defineGroupedCommands(new Redis(url));
+async function connect(url: string, role: ConnectionRole): Promise<GroupedRedis> {
+  const redis = defineGroupedCommands(await connectRedis(url, role));
   await loadGroupedScripts(redis);
   return redis;
 }
@@ -52,7 +53,7 @@ const driver: Driver = {
   },
 
   async producer(config) {
-    const redis = await connect(config.url);
+    const redis = await connect(config.url, "producer");
     const queue = new GroupedQueue(redis, queueOptions(config.queue));
     return {
       async produce(items) {
@@ -75,9 +76,9 @@ const driver: Driver = {
   },
 
   async work(config, handle) {
-    const redis = await connect(config.url);
+    const redis = await connect(config.url, "worker");
     const queue = new GroupedQueue(redis, queueOptions(config.queue));
-    const blocking = new Redis(config.url, { maxRetriesPerRequest: null });
+    const blocking = await connectRedis(config.url, "worker");
     const worker = startGroupedWorker({
       queue,
       blocking,

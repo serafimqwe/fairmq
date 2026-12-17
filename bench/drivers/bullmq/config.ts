@@ -15,7 +15,3 @@ export const BULLMQ_JOB_OPTIONS = {
   attempts: 3,
   backoff: { type: "fixed", delay: 50 },
 } as const satisfies DefaultJobOptions;
-
-/** The production guide: a producer fails fast while Redis is down, a worker waits for it. */
-export const PRODUCER_CONNECTION = { enableOfflineQueue: false, maxRetriesPerRequest: 1 } as const;
-export const WORKER_CONNECTION = { maxRetriesPerRequest: null } as const;

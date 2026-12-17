@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { Queue, Worker } from "bullmq";
 import type { JobsOptions } from "bullmq";
-import { Redis } from "ioredis";
 import { decodePayload, encodePayload } from "../payload.js";
 import type { BenchItem, Driver } from "../types.js";
-import { BULLMQ_JOB_OPTIONS, JOB_NAME, PRODUCER_CONNECTION, WORKER_CONNECTION } from "./config.js";
+import { connectRedis } from "../connection.js";
+import { BULLMQ_JOB_OPTIONS, JOB_NAME } from "./config.js";
 
 const DOCS = "https://docs.bullmq.io";
 
@@ -56,7 +56,7 @@ const driver: Driver = {
   },
 
   async producer(config) {
-    const redis = new Redis(config.url, PRODUCER_CONNECTION);
+    const redis = await connectRedis(config.url, "producer");
     const queue = new Queue<JobData>(config.queue.name, {
       connection: redis,
       defaultJobOptions: BULLMQ_JOB_OPTIONS,
@@ -80,7 +80,8 @@ const driver: Driver = {
   },
 
   async work(config, handle) {
-    const redis = new Redis(config.url, WORKER_CONNECTION);
+    // BullMQ duplicates this connection for its blocking BZPOPMIN, keeping the same options.
+    const redis = await connectRedis(config.url, "worker");
     const worker = new Worker<JobData>(
       config.queue.name,
       (job) => handle(decodePayload(job.data.p, { group: job.data.g, sub: job.data.s })),
