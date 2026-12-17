@@ -363,7 +363,10 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         );
         settled = { outcome: "lost", error: failure ? failure.error : error, next: [] };
       } finally {
-        inFlight.delete(item.id);
+        // A run whose lease was reaped can end after this worker claimed the item again.
+        if (inFlight.get(item.id) === item) {
+          inFlight.delete(item.id);
+        }
         const { outcome, error, next } = settled;
         callHook("onSettled", item, () =>
           opts.onSettled?.({ item, outcome, waitMs, runMs, error }),
@@ -404,12 +407,19 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   function reconnectBlocking(): void {
     log.warn({ err: null }, "grouped blocking connection stuck; reconnecting");
     blockingId = null;
-    // ioredis: `disconnect()` rejects the hung command instead of resending it, and
-    // `connect()` is not awaited because it never settles while the server is silent.
-    blocking.disconnect();
-    blocking.connect().catch((error: unknown) => {
-      log.warn({ err: error }, "grouped blocking reconnect failed");
+    // Valkey is down and ioredis is already retrying; a `disconnect()` now would stop it for good.
+    if (blocking.status === "reconnecting") {
+      return;
+    }
+    // ioredis: `disconnect()` rejects the hung command instead of resending it, and a
+    // `connect()` before the close lands is refused, leaving the connection closed for good.
+    blocking.once("end", () => {
+      // Not awaited: `connect()` never settles while the server is silent.
+      blocking.connect().catch((error: unknown) => {
+        log.warn({ err: error }, "grouped blocking reconnect failed");
+      });
     });
+    blocking.disconnect();
   }
 
   const loop = (async () => {

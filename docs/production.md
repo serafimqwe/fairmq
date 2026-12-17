@@ -26,7 +26,10 @@ applies to the whole instance. Cache and queue on separate instances.
 
 ### Persistence
 
-Without persistence, a Valkey restart empties the queue. For real
+Without persistence, a Valkey restart empties the queue: waiting, deferred
+and in-flight items, the counters and the rates set with `setGroupRate`.
+The worker carries on without restarting; a handler that was running
+finishes, its `ack` finds no item and counts `stale`. For real
 at-least-once:
 
 ```
@@ -181,7 +184,9 @@ when the process dies. 30 s is a good start.
 Below ~3 s, a long event loop pause (GC, heavy synchronous code) can let the
 lease expire with the handler still alive: another worker claims the item,
 both run, and the first gets `false` from `ack` (the `stale` counter). If
-`stale` grows, the lease is too short or the event loop is blocking.
+`stale` grows, the lease is too short or the event loop is blocking. Valkey
+frozen for longer than `leaseMs` (a stalled VM, a paused container) does the
+same to every item in flight: the first `reap` after it returns them all.
 
 ### `maxAttempts`, `backoffMs` and `isTerminal`
 
