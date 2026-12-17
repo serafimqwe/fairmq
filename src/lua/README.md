@@ -24,7 +24,11 @@ The scripts of the grouped engine. Each operation is ONE
 Lua script: Valkey runs it atomically, so "take the next one in turn" has
 no race between workers and needs no lock at all.
 
-The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single slot):
+The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single slot).
+A script declares only the prefix (`KEYS[1]`) and builds every key from it; a
+cluster accepts undeclared keys in the declared key's slot, and the hash tag
+guarantees that one (`tests/cluster.test.ts`). Never build a key from `ARGV`
+without the prefix:
 
 - `item:<id>` hash — payload, group, subgroup, attempts, cost, deadline
 - `sub:<g>:<s>` FIFO list of the subgroup's ids

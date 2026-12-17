@@ -35,3 +35,28 @@ export function nodeServing(cluster: Cluster, key: string): Redis | undefined {
   const owner = cluster.slots[keySlot(key)]?.[0];
   return owner === undefined ? undefined : nodeByKey(cluster, owner);
 }
+
+/** The connection that runs a command for `key`: on a cluster, the node `node` names or else the slot's master. */
+export function connectionTo(
+  client: Redis | Cluster,
+  key: string,
+  node?: string,
+): Redis | undefined {
+  if (!isCluster(client)) {
+    return client;
+  }
+  return node === undefined ? nodeServing(client, key) : nodeByKey(client, node);
+}
+
+/** `SCRIPT LOAD` on the client's server, or on each master of a cluster. */
+export async function loadEverywhere(
+  client: Redis | Cluster,
+  scripts: ReadonlyArray<string>,
+): Promise<void> {
+  if (isCluster(client)) {
+    // A cluster knows its masters only once ready; the ping waits for that.
+    await client.ping();
+  }
+  const nodes = isCluster(client) ? client.nodes("master") : [client];
+  await Promise.all(nodes.flatMap((node) => scripts.map((lua) => node.script("LOAD", lua))));
+}

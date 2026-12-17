@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Cluster } from "ioredis";
@@ -128,9 +129,11 @@ describe("scripts on a cluster", () => {
   it("loads every script on every master", async () => {
     const masters = redis.nodes("master");
     expect(masters).toHaveLength(3);
+    await Promise.all(masters.map((master) => master.script("FLUSH")));
+    await loadGroupedScripts(redis);
+    const shas = Object.values(SCRIPTS).map((s) => createHash("sha1").update(s.lua).digest("hex"));
     for (const master of masters) {
-      const sha = String(await master.script("LOAD", SCRIPTS.add.lua));
-      expect(await master.script("EXISTS", sha)).toEqual([1]);
+      expect(await master.script("EXISTS", ...shas)).toEqual(shas.map(() => 1));
     }
   });
 
@@ -195,6 +198,25 @@ describe("the queue on a cluster", () => {
     await sleep(150);
     expect(await q.reap()).toBe(1);
     expect((await q.list("awaiting")).items.map((i) => i.id)).toEqual(["a"]);
+  });
+
+  it("keeps dropped items and pauses in the queue's slot", async () => {
+    const q = queue();
+    await q.add({ id: "a", group: "g", sub: "s", payload: "p" });
+    const [item] = await q.claim(1);
+    expect(await q.ack("a", item?.token ?? "", "dropped")).toBe(true);
+    expect((await q.listDropped()).items.map((i) => i.id)).toEqual(["a"]);
+    expect(await q.retryDropped("a")).toBe(true);
+    await q.pause("g");
+    expect(await q.claim(1)).toEqual([]);
+    expect(await q.resume("g")).toBe(true);
+    await q.pauseAll();
+    expect(await q.claim(1)).toEqual([]);
+    expect(await q.resumeAll()).toBe(true);
+    const [again] = await q.claim(1);
+    expect(again?.id).toBe("a");
+    await q.ack("a", again?.token ?? "", "dropped");
+    expect(await q.purgeDropped()).toBe(1);
   });
 
   it("keeps aliases in the queue's slot", async () => {

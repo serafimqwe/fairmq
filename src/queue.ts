@@ -13,7 +13,7 @@ import type {
   GroupedItemState,
   GroupedListOptions,
 } from "./inspect.js";
-import { isCluster, nodeByKey, nodeServing } from "./cluster.js";
+import { connectionTo, loadEverywhere } from "./cluster.js";
 
 /**
  * A grouped queue: group › subgroup › item. `claim` serves the group waiting longest, only
@@ -191,21 +191,8 @@ export function defineGroupedCommands(client: Redis | Cluster): GroupedRedis | G
  * the first item. On a `Cluster`, on every master; a node that lacks one later still runs it.
  */
 export async function loadGroupedScripts(client: Redis | Cluster): Promise<void> {
-  const nodes = await scriptNodes(client);
-  await Promise.all(
-    nodes.flatMap((node) =>
-      Object.values(SCRIPTS).map((script) => node.script("LOAD", script.lua)),
-    ),
-  );
-}
-
-async function scriptNodes(client: Redis | Cluster): Promise<Array<Redis>> {
-  if (!isCluster(client)) {
-    return [client];
-  }
-  // A cluster knows its masters only once ready; the ping waits for that.
-  await client.ping();
-  return client.nodes("master");
+  const sources = Object.values(SCRIPTS).map((script) => script.lua);
+  await loadEverywhere(client, sources);
 }
 
 export class GroupedQueue {
@@ -368,15 +355,8 @@ export class GroupedQueue {
    * ids are per node: `node` (`host:port`) names it, else the master serving this queue.
    */
   async unblock(clientId: number, node?: string): Promise<boolean> {
-    const target = isCluster(this.redis)
-      ? node === undefined
-        ? nodeServing(this.redis, this.wakeKey)
-        : nodeByKey(this.redis, node)
-      : this.redis;
-    if (target === undefined) {
-      return false;
-    }
-    return (await target.client("UNBLOCK", clientId, "TIMEOUT")) === 1;
+    const target = connectionTo(this.redis, this.wakeKey, node);
+    return target !== undefined && (await target.client("UNBLOCK", clientId, "TIMEOUT")) === 1;
   }
 
   private dropArgs(drop: GroupedDropInfo | undefined) {

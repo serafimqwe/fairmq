@@ -22,7 +22,9 @@ version can change the API. Before upgrading, read the
 **keys** requires draining the queue before the deploy.
 
 Requires Node 22+, `ioredis` 5 (peer dependency), and Redis 6.2+ or Valkey,
-without cluster mode.
+standalone or in cluster mode. In cluster mode, pass an ioredis `Cluster`
+wherever a `Redis` appears below, the blocking one included ("Cluster" in
+[docs/production.md](docs/production.md)).
 
 ## Wire it into a service
 
@@ -161,5 +163,5 @@ The integration is ready when all six steps hold and every item of the
   operator's brake): `queue.pause(group, untilMs?)` / `resume`, or
   `pauseAll` / `resumeAll` for the whole queue; "Pausing a group or the
   queue" in the README.
-- **What does not exist yet** (cluster, priority, cron):
+- **What does not exist yet** (priority, cron):
   "What the queue covers" and "Status" in the README.
