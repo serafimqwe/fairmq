@@ -7,8 +7,8 @@ local function ack(id, tk, ordered, outcome, now)
     count('stale')
     return 0
   end
+  -- No `ZREM enq`: only `add` (no token yet) and `retry` (new token) put an item there.
   redis.call('ZREM', P .. 'inflight', id)
-  redis.call('ZREM', P .. 'enq', id)
   redis.call('DEL', key)
   count(outcome)
   if ordered ~= '1' then return 1 end
