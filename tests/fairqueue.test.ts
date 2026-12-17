@@ -371,6 +371,67 @@ describe("ownership, wake and counters", () => {
   });
 });
 
+describe("groupsWaiting", () => {
+  it("puts the group starved longest first, not the one with the oldest item", async () => {
+    const q = queue({ ordered: false });
+    await add(q, "a-0", "a", "s");
+    await add(q, "a-1", "a", "s");
+    await sleep(40);
+    await add(q, "b-0", "b", "s");
+    expect((await q.claim(1)).map((i) => i.group)).toEqual(["a"]);
+    const waiting = await q.groupsWaiting(10);
+    expect(waiting.map((w) => [w.group, w.state])).toEqual([
+      ["b", "ready"],
+      ["a", "ready"],
+    ]);
+    expect(waiting[0].waitingMs).toBeGreaterThanOrEqual(0);
+    expect(waiting[0].waitingMs).toBeLessThan(1000);
+  });
+
+  it("measures the wait on the server's clock", async () => {
+    const q = queue();
+    await add(q, "x", "g", "s");
+    await sleep(60);
+    const [g] = await q.groupsWaiting(1);
+    expect(g).toMatchObject({ group: "g", state: "ready" });
+    expect(g.waitingMs).toBeGreaterThanOrEqual(50);
+  });
+
+  it("shows a group parked on its bucket as rate-limited, with the time to its next token", async () => {
+    const q = queue({ ordered: false, ratePerSecond: 10, burst: 1 });
+    await add(q, "a", "g", "a");
+    await add(q, "b", "g", "b");
+    await add(q, "c", "other", "c");
+    expect(await q.claim(1)).toHaveLength(1);
+    await q.claim(5);
+    const waiting = await q.groupsWaiting(10);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]).toMatchObject({ group: "g", state: "rate-limited" });
+    expect(waiting[0].waitingMs).toBeGreaterThan(0);
+    expect(waiting[0].waitingMs).toBeLessThanOrEqual(100);
+  });
+
+  it("leaves out a group with everything in flight or only deferred items", async () => {
+    const q = queue();
+    await add(q, "busy", "busy", "s");
+    expect(await q.claim(1)).toHaveLength(1);
+    await add(q, "later", "later", "s", 5000);
+    await add(q, "now", "now", "s");
+    expect((await q.groupsWaiting(10)).map((w) => w.group)).toEqual(["now"]);
+  });
+
+  it("returns at most n, and nothing for an empty queue or n below 1", async () => {
+    const q = queue();
+    expect(await q.groupsWaiting(5)).toEqual([]);
+    for (const g of ["a", "b", "c"]) {
+      await add(q, g, g, "s");
+    }
+    expect((await q.groupsWaiting(10)).map((w) => w.group)).toEqual(["a", "b", "c"]);
+    expect((await q.groupsWaiting(2)).map((w) => w.group)).toEqual(["a", "b"]);
+    expect(await q.groupsWaiting(0)).toEqual([]);
+  });
+});
+
 describe("worker idle wait", () => {
   it("starts a delayed item on time and stops without waiting out the idle", async () => {
     const q = queue({ ordered: false });
