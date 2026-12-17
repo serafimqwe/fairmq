@@ -240,6 +240,30 @@ describe("retryDropped", () => {
   });
 });
 
+describe("a paused group", () => {
+  it("still sends an item dropped in flight to the dead letter set", async () => {
+    const q = queue();
+    await q.add({ id: "x", group: "g", sub: "s", payload: "p" });
+    await q.add({ id: "y", group: "g", sub: "s", payload: "" });
+    const [item] = await q.claim(1);
+    await q.pause("g");
+    expect(await q.ack("x", item?.token ?? "", "dropped", { reason: "attempts" })).toBe(true);
+    expect(await droppedIds(q)).toEqual(["x"]);
+    expect(await q.claim(1)).toEqual([]);
+  });
+
+  it("keeps an item retried into it out of ready until resume", async () => {
+    const q = queue();
+    await drop(q, "x");
+    await q.pause("g");
+    expect(await q.retryDropped("x")).toBe(true);
+    expect(await redis.zscore(`${q.prefix}ready`, "g")).toBeNull();
+    expect(await q.claim(1)).toEqual([]);
+    await q.resume("g");
+    expect((await q.claim(1)).map((i) => i.id)).toEqual(["x"]);
+  });
+});
+
 describe("an id added again after its drop", () => {
   it("is a new item, and blocks retryDropped until it leaves", async () => {
     const q = queue();
