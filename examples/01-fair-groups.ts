@@ -21,7 +21,7 @@ for (let i = 0; i < 5; i++) {
 }
 
 let processed = 0;
-const smallDoneAt: number[] = [];
+const smallDoneAt: Array<number> = [];
 const worker = startGroupedWorker({
   queue,
   blocking: blocking(),
@@ -31,7 +31,9 @@ const worker = startGroupedWorker({
   log,
   handler: async (item) => {
     processed += 1;
-    if (item.group === "small") smallDoneAt.push(processed);
+    if (item.group === "small") {
+      smallDoneAt.push(processed);
+    }
   },
 });
 

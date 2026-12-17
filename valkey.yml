@@ -1,0 +1,60 @@
+# The globals a Valkey/Redis Lua script sees, on top of Lua 5.1.
+# https://valkey.io/topics/lua-api/
+base: lua51
+name: valkey
+globals:
+  KEYS:
+    property: read-only
+  ARGV:
+    property: read-only
+  redis.call:
+    args:
+      - type: string
+      - type: "..."
+        required: false
+  redis.pcall:
+    args:
+      - type: string
+      - type: "..."
+        required: false
+  redis.error_reply:
+    args:
+      - type: string
+  redis.status_reply:
+    args:
+      - type: string
+  redis.sha1hex:
+    args:
+      - type: string
+  redis.log:
+    args:
+      - type: number
+      - type: string
+  redis.LOG_DEBUG:
+    property: read-only
+  redis.LOG_VERBOSE:
+    property: read-only
+  redis.LOG_NOTICE:
+    property: read-only
+  redis.LOG_WARNING:
+    property: read-only
+  redis.setresp:
+    args:
+      - type: number
+  redis.set_repl:
+    args:
+      - type: number
+  redis.REPL_ALL:
+    property: read-only
+  redis.REPL_AOF:
+    property: read-only
+  redis.REPL_REPLICA:
+    property: read-only
+  redis.REPL_NONE:
+    property: read-only
+  cjson:
+    any: true
+  cmsgpack:
+    any: true
+  bit:
+    any: true

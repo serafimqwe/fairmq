@@ -15,10 +15,13 @@
  *
  *   REDIS_URL=redis://localhost:6390 pnpm bench <label> [scenario…]
  */
-import { fork, type ChildProcess } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fork } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { Redis } from "ioredis";
-import { defineGroupedCommands, GroupedQueue, type GroupedQueueOptions } from "../src/index.js";
+import { defineGroupedCommands, GroupedQueue } from "../src/index.js";
+import type { GroupedQueueOptions } from "../src/index.js";
 import type { ItemPayload, ItemRecord, ProcConfig } from "./proc.js";
 
 const VALKEY_URL = process.env.REDIS_URL ?? "redis://localhost:6390";
@@ -61,7 +64,7 @@ async function addAll(
   return n;
 }
 
-const SCENARIOS: Scenario[] = [
+const SCENARIOS: Array<Scenario> = [
   {
     key: "drain-free",
     title: "100k unordered items, 1,000 groups, 4 processes × 64",
@@ -95,7 +98,9 @@ const SCENARIOS: Scenario[] = [
           payload: payload(i, delayMs),
           delayMs,
         });
-        if (i % 10 === 9) await new Promise((r) => setTimeout(r, 10));
+        if (i % 10 === 9) {
+          await sleep(10);
+        }
       }
       return N;
     },
@@ -146,21 +151,26 @@ async function counters(redis: Redis): Promise<ValkeyCounters> {
   };
 }
 
-function pct(sorted: number[], p: number): number {
-  if (sorted.length === 0) return 0;
+function pct(sorted: Array<number>, p: number): number {
+  if (sorted.length === 0) {
+    return 0;
+  }
   return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length * p) / 100))] ?? 0;
 }
 
-function spawn(config: ProcConfig): Promise<{ child: ChildProcess; records: ItemRecord[] }> {
-  const records: ItemRecord[] = [];
+function spawn(config: ProcConfig): Promise<{ child: ChildProcess; records: Array<ItemRecord> }> {
+  const records: Array<ItemRecord> = [];
   const child = fork(new URL("./proc.ts", import.meta.url).pathname, {
     execArgv: ["--import", "tsx"],
     env: { ...process.env, BENCH_CONFIG: JSON.stringify(config) },
   });
   return new Promise((resolve) => {
-    child.on("message", (msg: ItemRecord[] | "ready") => {
-      if (msg === "ready") resolve({ child, records });
-      else records.push(...msg);
+    child.on("message", (msg: Array<ItemRecord> | "ready") => {
+      if (msg === "ready") {
+        resolve({ child, records });
+      } else {
+        records.push(...msg);
+      }
     });
   });
 }
@@ -221,11 +231,11 @@ async function run(s: Scenario): Promise<Result> {
     addSeconds = (Date.now() - t) / 1000;
   }
   if (s.durationMs !== undefined) {
-    await new Promise((r) => setTimeout(r, s.durationMs! - (Date.now() - started)));
+    await sleep(s.durationMs - (Date.now() - started));
   } else {
     const deadline = Date.now() + 180_000;
     while (all().length < produced && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 50));
+      await sleep(50);
     }
   }
   const after = await counters(admin);
@@ -253,19 +263,23 @@ async function run(s: Scenario): Promise<Result> {
   };
 
   if (s.key === "delayed") {
-    const late = records.map((r) => r[3] - r[5]).sort((a, b) => a - b);
+    const late = records.map((r) => r[3] - r[5]).toSorted((a, b) => a - b);
     result.lateness = { p50: pct(late, 50), p99: pct(late, 99), max: late.at(-1) ?? 0 };
   }
   if (s.proc.ordered) {
-    const bySub = new Map<string, ItemRecord[]>();
-    for (const r of records) bySub.set(r[0], [...(bySub.get(r[0]) ?? []), r]);
+    const bySub = new Map<string, Array<ItemRecord>>();
+    for (const r of records) {
+      bySub.set(r[0], [...(bySub.get(r[0]) ?? []), r]);
+    }
     let violations = 0;
     for (const list of bySub.values()) {
       list.sort((a, b) => a[2] - b[2]);
       for (let i = 1; i < list.length; i++) {
-        const prev = list[i - 1]!;
-        const cur = list[i]!;
-        if (cur[3] < prev[4]) violations++;
+        const prev = list[i - 1];
+        const cur = list[i];
+        if (cur[3] < prev[4]) {
+          violations++;
+        }
       }
     }
     result.orderViolations = violations;
@@ -275,7 +289,9 @@ async function run(s: Scenario): Promise<Result> {
     const to = Math.max(...ends);
     const byGroup = new Map<string, number>();
     for (const r of records) {
-      if (r[3] >= from && r[3] <= to) byGroup.set(r[1], (byGroup.get(r[1]) ?? 0) + 1);
+      if (r[3] >= from && r[3] <= to) {
+        byGroup.set(r[1], (byGroup.get(r[1]) ?? 0) + 1);
+      }
     }
     const rates = [...byGroup.values()].map((n) => n / ((to - from) / 1000));
     result.groupRate = {
@@ -293,13 +309,15 @@ function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-const results: Result[] = [];
+const results: Array<Result> = [];
 for (const s of SCENARIOS) {
-  if (only.length > 0 && !only.includes(s.key)) continue;
+  if (only.length > 0 && !only.includes(s.key)) {
+    continue;
+  }
   const r = await run(s);
   results.push(r);
   console.log(`\n[${r.key}] ${r.title}`);
-  console.log(JSON.stringify(r, null, 1).replace(/\n\s*/g, " "));
+  console.log(JSON.stringify(r, null, 1).replaceAll(/\n\s*/g, " "));
 }
 mkdirSync(new URL("./results/", import.meta.url), { recursive: true });
 writeFileSync(

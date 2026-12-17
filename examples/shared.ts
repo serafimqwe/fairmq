@@ -1,5 +1,6 @@
 import { Redis } from "ioredis";
-import { defineGroupedCommands, type GroupedLogger, type GroupedRedis } from "../src/index.js";
+import { defineGroupedCommands } from "../src/index.js";
+import type { GroupedLogger, GroupedRedis } from "../src/index.js";
 
 /** The examples' Valkey/Redis: `REDIS_URL`, or the local one on the default port. */
 export const REDIS_URL = process.env.REDIS_URL ?? "redis://localhost:6379";
@@ -21,11 +22,13 @@ export function blocking(): Redis {
 /** Each run starts from an empty queue. */
 export async function reset(redis: Redis, name: string): Promise<void> {
   const keys = await redis.keys(`gq:{${name}}:*`);
-  if (keys.length > 0) await redis.del(...keys);
+  if (keys.length > 0) {
+    await redis.del(...keys);
+  }
 }
 
 export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return sleep(ms);
 }
 
 /** Waits for the queue to drain: nothing awaiting, deferred or in flight. */
@@ -34,7 +37,9 @@ export async function drained(
 ): Promise<void> {
   for (;;) {
     const s = await stats();
-    if (s.awaiting + s.deferred + s.inflight === 0) return;
+    if (s.awaiting + s.deferred + s.inflight === 0) {
+      return;
+    }
     await sleep(20);
   }
 }

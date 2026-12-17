@@ -22,13 +22,8 @@
  *
  *   pnpm example examples/07-dynamic-number-limits.ts
  */
-import {
-  GroupedQueue,
-  splitBudget,
-  startGroupedWorker,
-  type GroupedItem,
-  type GroupedWorker,
-} from "../src/index.js";
+import { GroupedQueue, splitBudget, startGroupedWorker } from "../src/index.js";
+import type { GroupedItem, GroupedWorker } from "../src/index.js";
 import { blocking, commands, log, reset, sleep } from "./shared.js";
 
 const SHARES = [

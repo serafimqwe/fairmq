@@ -13,7 +13,7 @@ describe("budget", () => {
         const slices = splitBudget(SHARES, { limitPerSecond: limit, headroomPerSecond: headroom });
         const report = checkBudget(slices, { limitPerSecond: limit, headroomPerSecond: headroom });
         expect(report.slowSlices).toEqual([]);
-        expect(slices[0]!.ratePerSecond / slices[1]!.ratePerSecond).toBeCloseTo(4 / 3, 1);
+        expect(slices[0].ratePerSecond / slices[1].ratePerSecond).toBeCloseTo(4 / 3, 1);
       }
     }
   });

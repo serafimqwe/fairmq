@@ -76,10 +76,10 @@ keep up.
 
 Each process uses:
 
-| Connection | What for | Options |
-|---|---|---|
-| Commands (`defineGroupedCommands`) | `add`, `claim`, `ack`, `stats`… One client serves every queue in the process | ioredis defaults |
-| Blocking (`blocking`), **one per worker** | the idle `BZPOPMIN`, which holds the whole connection | `maxRetriesPerRequest: null` |
+| Connection                                | What for                                                                     | Options                      |
+| ----------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------- |
+| Commands (`defineGroupedCommands`)        | `add`, `claim`, `ack`, `stats`… One client serves every queue in the process | ioredis defaults             |
+| Blocking (`blocking`), **one per worker** | the idle `BZPOPMIN`, which holds the whole connection                        | `maxRetriesPerRequest: null` |
 
 The worker also uses the queue's command connection for the `CLIENT UNBLOCK`
 that cuts the wait short.
@@ -112,7 +112,8 @@ Attach an `error` handler to every connection. Without one, ioredis prints
 context:
 
 ```ts
-for (const c of [redis, blocking]) c.on("error", (err) => log.warn({ err }, "valkey connection error"));
+for (const c of [redis, blocking])
+  c.on("error", (err) => log.warn({ err }, "valkey connection error"));
 ```
 
 And a last-resort handler on the process, so it doesn't die silently:
@@ -225,14 +226,14 @@ message content or personal data.
 `queue.stats()` is O(1): call it every 10–30 s and export it. Alerts worth
 having:
 
-| Signal | Alert when | Usually means |
-|---|---|---|
-| `oldestAwaitingMs` | exceeds the SLA (e.g. 60 s for conversations) | worker stopped, too few workers, or group rate too low |
-| `dropped` rate | > 0 sustained | external service refusing, bad payload, item that crashes the process |
-| `reaped` rate | > 0 sustained | processes dying with items in flight (OOM, deploy without `stop`) |
-| `stale` rate | > 0 | short lease or blocked event loop |
-| `inflight` | near `processes × concurrency` for a long time | slow handler: more workers or more concurrency |
-| Valkey memory | > 70% of `maxmemory` | backlog; `add` is going to fail with OOM |
+| Signal             | Alert when                                     | Usually means                                                         |
+| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------- |
+| `oldestAwaitingMs` | exceeds the SLA (e.g. 60 s for conversations)  | worker stopped, too few workers, or group rate too low                |
+| `dropped` rate     | > 0 sustained                                  | external service refusing, bad payload, item that crashes the process |
+| `reaped` rate      | > 0 sustained                                  | processes dying with items in flight (OOM, deploy without `stop`)     |
+| `stale` rate       | > 0                                            | short lease or blocked event loop                                     |
+| `inflight`         | near `processes × concurrency` for a long time | slow handler: more workers or more concurrency                        |
+| Valkey memory      | > 70% of `maxmemory`                           | backlog; `add` is going to fail with OOM                              |
 
 The counters only grow (Prometheus counter format); the rate is the
 derivative. fairqueue doesn't measure handler duration: measure it inside the

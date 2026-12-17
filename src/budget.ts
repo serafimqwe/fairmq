@@ -42,7 +42,7 @@ export interface BudgetReport {
   worstSecond: number;
   limitPerSecond: number;
   /** Slices with a burst below the floor: they run slower than their rate. */
-  slowSlices: string[];
+  slowSlices: Array<string>;
 }
 
 export class BudgetExceededError extends Error {
@@ -54,11 +54,11 @@ export class BudgetExceededError extends Error {
 }
 
 /** Checks an already chosen split; throws if it does not add up. */
-export function checkBudget(slices: readonly BudgetSlice[], opts: BudgetOptions): BudgetReport {
+export function checkBudget(slices: ReadonlyArray<BudgetSlice>, opts: BudgetOptions): BudgetReport {
   const slack = opts.wakeSlackSeconds ?? 0.01;
   const steadyPerSecond = round(slices.reduce((sum, s) => sum + s.ratePerSecond, 0));
   const worstSecond = round(slices.reduce((sum, s) => sum + s.ratePerSecond + s.burst, 0));
-  const slowSlices = slices.filter((s) => s.burst < s.ratePerSecond * slack + 1).map((s) => s.name);
+  const slowSlices = slices.flatMap((s) => (s.burst < s.ratePerSecond * slack + 1 ? [s.name] : []));
   const report = { steadyPerSecond, worstSecond, limitPerSecond: opts.limitPerSecond, slowSlices };
   if (
     steadyPerSecond > opts.limitPerSecond - (opts.headroomPerSecond ?? 0) ||
@@ -80,18 +80,20 @@ export function checkBudget(slices: readonly BudgetSlice[], opts: BudgetOptions)
  * smaller of the allowed steady state and what fits in the worst second.
  */
 export function splitBudget<S extends BudgetShare>(
-  shares: readonly S[],
+  shares: ReadonlyArray<S>,
   opts: BudgetOptions,
 ): Array<S & GroupRate> {
   const slack = opts.wakeSlackSeconds ?? 0.01;
   const total = shares.reduce((sum, s) => sum + s.weight, 0);
-  if (shares.length === 0 || !(total > 0))
+  if (shares.length === 0 || !(total > 0)) {
     throw new RangeError("splitBudget needs positive weights");
+  }
   const steady = opts.limitPerSecond - (opts.headroomPerSecond ?? 0);
   const fitsWorst = (opts.limitPerSecond - 2 * shares.length) / (1 + slack);
   const available = Math.min(steady, fitsWorst);
-  if (!(available > 0))
+  if (!(available > 0)) {
     throw new RangeError(`limit ${opts.limitPerSecond}/s leaves nothing to split`);
+  }
 
   return shares.map((share) => {
     const ratePerSecond = floor2((available * share.weight) / total);

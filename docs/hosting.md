@@ -6,14 +6,14 @@ the links are in each section, and providers can change.
 
 ## What fairqueue needs
 
-| Needs | Why | Without it |
-|---|---|---|
-| Lua (`EVALSHA`, `SCRIPT LOAD`) with `TIME` inside | every operation is a script | doesn't run |
-| `BZPOPMIN` on a dedicated connection | the idle wait | doesn't run |
-| `maxmemory-policy noeviction` | an evicted item corrupts the queue ([production](production.md#maxmemory-policy-noeviction)) | loses items silently |
-| Persistence or a replica with failover | at-least-once across restarts | a restart empties the queue |
-| An instance **without** cluster mode | this beta's client is ioredis's `Redis` | doesn't connect |
-| `CLIENT ID` and `CLIENT UNBLOCK` | cut the wait at the right time | **works**, with deferred items and the bucket in ~100 ms steps |
+| Needs                                             | Why                                                                                          | Without it                                                     |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Lua (`EVALSHA`, `SCRIPT LOAD`) with `TIME` inside | every operation is a script                                                                  | doesn't run                                                    |
+| `BZPOPMIN` on a dedicated connection              | the idle wait                                                                                | doesn't run                                                    |
+| `maxmemory-policy noeviction`                     | an evicted item corrupts the queue ([production](production.md#maxmemory-policy-noeviction)) | loses items silently                                           |
+| Persistence or a replica with failover            | at-least-once across restarts                                                                | a restart empties the queue                                    |
+| An instance **without** cluster mode              | this beta's client is ioredis's `Redis`                                                      | doesn't connect                                                |
+| `CLIENT ID` and `CLIENT UNBLOCK`                  | cut the wait at the right time                                                               | **works**, with deferred items and the bucket in ~100 ms steps |
 
 About the last row: Valkey's blocking timeout advances in steps of `hz`
 (10 by default, ~100 ms), and no managed service lets you change `hz`.
@@ -26,19 +26,19 @@ burst; see "Sizing the burst" in the README). For conversation replies,
 
 ## Summary
 
-| Service | Usable? | `CLIENT UNBLOCK` | `noeviction` | Durability |
-|---|---|---|---|---|
-| **AWS ElastiCache, node-based** | **Yes, the choice on AWS** | yes | custom parameter group | asynchronous Multi-AZ replica; Valkey 9+ has a durability log |
-| AWS MemoryDB | After the beta: always cluster | yes | default | synchronous Multi-AZ log: nothing acknowledged is lost |
-| AWS ElastiCache Serverless | **No** | blocked (and `CLIENT ID`) | no (fixed at `volatile-lru`) | — |
-| **Google Memorystore for Valkey** | Yes, without precise wait | **blocked** | configurable | AOF or RDB, plus HA |
-| Azure Managed Redis | To be tested | likely, to be checked behind the proxy | to be checked | per-second AOF on replicas |
-| Azure Cache for Redis | Yes, but being retired | yes | configurable | RDB/AOF only on Premium |
-| **Redis Cloud** (paid Pro/Essentials) | Yes, without cluster mode | yes | configurable | per-second AOF |
-| Upstash | Not recommended | not listed | default | always persisted |
-| **DigitalOcean Managed Valkey** | Yes | not documented; test it | default | RDB |
-| Railway (container) | Yes, you configure it | yes | you configure it | AOF with a volume |
-| Render Key Value | Likely | to be checked | chosen at creation | disk on paid plans |
+| Service                               | Usable?                        | `CLIENT UNBLOCK`                       | `noeviction`                 | Durability                                                    |
+| ------------------------------------- | ------------------------------ | -------------------------------------- | ---------------------------- | ------------------------------------------------------------- |
+| **AWS ElastiCache, node-based**       | **Yes, the choice on AWS**     | yes                                    | custom parameter group       | asynchronous Multi-AZ replica; Valkey 9+ has a durability log |
+| AWS MemoryDB                          | After the beta: always cluster | yes                                    | default                      | synchronous Multi-AZ log: nothing acknowledged is lost        |
+| AWS ElastiCache Serverless            | **No**                         | blocked (and `CLIENT ID`)              | no (fixed at `volatile-lru`) | —                                                             |
+| **Google Memorystore for Valkey**     | Yes, without precise wait      | **blocked**                            | configurable                 | AOF or RDB, plus HA                                           |
+| Azure Managed Redis                   | To be tested                   | likely, to be checked behind the proxy | to be checked                | per-second AOF on replicas                                    |
+| Azure Cache for Redis                 | Yes, but being retired         | yes                                    | configurable                 | RDB/AOF only on Premium                                       |
+| **Redis Cloud** (paid Pro/Essentials) | Yes, without cluster mode      | yes                                    | configurable                 | per-second AOF                                                |
+| Upstash                               | Not recommended                | not listed                             | default                      | always persisted                                              |
+| **DigitalOcean Managed Valkey**       | Yes                            | not documented; test it                | default                      | RDB                                                           |
+| Railway (container)                   | Yes, you configure it          | yes                                    | you configure it             | AOF with a volume                                             |
+| Render Key Value                      | Likely                         | to be checked                          | chosen at creation           | disk on paid plans                                            |
 
 For getbots, which runs on AWS: **node-based ElastiCache**, cluster mode
 disabled, a Multi-AZ replica and `noeviction`, with the idempotent handler.

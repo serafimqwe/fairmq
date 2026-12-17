@@ -43,7 +43,9 @@ const worker = startGroupedWorker({
 
 await drained(() => queue.stats());
 await worker.stop();
-for (const [key, count] of [...perSecond].sort()) console.log(key, count);
+for (const [key, count] of [...perSecond].toSorted(([a], [b]) => a.localeCompare(b))) {
+  console.log(key, count);
+}
 console.log(
   `total: ${((Date.now() - started) / 1000).toFixed(1)} s (expected ~4 s: the burst of 20 goes out at once, the other 80 at 20 per s)`,
 );

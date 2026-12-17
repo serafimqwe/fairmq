@@ -26,24 +26,24 @@ no race between workers and needs no lock at all.
 
 The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single slot):
 
-- `item:<id>`   hash — payload, group, subgroup, attempts, cost, deadline
+- `item:<id>` hash — payload, group, subgroup, attempts, cost, deadline
 - `sub:<g>:<s>` FIFO list of the subgroup's ids
-- `subs:<g>`    zset of the group's subgroups with work, score = ready at
-- `ready`       zset of groups, score = when the group can be served
-- `bucket:<g>`  hash of the group's token bucket
-- `rate:<g>`    hash of the group's OWN rate and burst; without it, the
-                queue's apply (what `claim` receives)
-- `inflight`    zset of items in flight, score = lease end
-- `enq`         zset of awaiting items, score = ready at (metrics)
-- `wake`        zset that wakes idle workers (BZPOPMIN): `now`
-                with score 0 when there is work ready, `next` with the
-                time of the next deferred item. Two members at most
-- `count`       hash of the counters (done, dropped, retried, deferred,
-                reaped, stale), which only grow
-- `reaping`     short lock that allows one `reap` per interval
-- `armed`       `<time>|<worker>`: an idle worker is already waiting until that
-                time, so a deferred item due later needs no
-                signal; expires on its own if the worker disappears
+- `subs:<g>` zset of the group's subgroups with work, score = ready at
+- `ready` zset of groups, score = when the group can be served
+- `bucket:<g>` hash of the group's token bucket
+- `rate:<g>` hash of the group's OWN rate and burst; without it, the
+  queue's apply (what `claim` receives)
+- `inflight` zset of items in flight, score = lease end
+- `enq` zset of awaiting items, score = ready at (metrics)
+- `wake` zset that wakes idle workers (BZPOPMIN): `now`
+  with score 0 when there is work ready, `next` with the
+  time of the next deferred item. Two members at most
+- `count` hash of the counters (done, dropped, retried, deferred,
+  reaped, stale), which only grow
+- `reaping` short lock that allows one `reap` per interval
+- `armed` `<time>|<worker>`: an idle worker is already waiting until that
+  time, so a deferred item due later needs no
+  signal; expires on its own if the worker disappears
 
 Owner: `claim` gives each item a token (`tk` in the hash, a per-item
 counter). `ack`, `fail` and `extend` only work with the current token; `reap` and

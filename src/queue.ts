@@ -1,4 +1,4 @@
-import { Redis } from "ioredis";
+import type { Redis } from "ioredis";
 import { SCRIPTS } from "./generated/scripts.js";
 
 /**
@@ -39,7 +39,7 @@ export interface GroupedItem {
 
 /** What a `poll` returns: the items and how long to wait for the next ready one. */
 export interface GroupedPoll {
-  items: GroupedItem[];
+  items: Array<GroupedItem>;
   /** Ms until the next group is ready; `-1` = nothing in the queue. */
   waitMs: number;
 }
@@ -96,15 +96,15 @@ export interface GroupedQueueStats {
 type ScriptList = Array<string | number>;
 
 export interface GroupedRedis extends Redis {
-  gqAdd(prefix: string, ...args: string[]): Promise<number>;
-  gqClaim(prefix: string, ...args: string[]): Promise<ScriptList>;
-  gqAck(prefix: string, ...args: string[]): Promise<number>;
-  gqAckClaim(prefix: string, ...args: string[]): Promise<ScriptList>;
-  gqFail(prefix: string, ...args: string[]): Promise<number>;
-  gqExtend(prefix: string, ...args: string[]): Promise<string[]>;
-  gqReap(prefix: string, ...args: string[]): Promise<number>;
-  gqSetRate(prefix: string, ...args: string[]): Promise<number>;
-  gqStats(prefix: string): Promise<number[]>;
+  gqAdd(prefix: string, ...args: Array<string>): Promise<number>;
+  gqClaim(prefix: string, ...args: Array<string>): Promise<ScriptList>;
+  gqAck(prefix: string, ...args: Array<string>): Promise<number>;
+  gqAckClaim(prefix: string, ...args: Array<string>): Promise<ScriptList>;
+  gqFail(prefix: string, ...args: Array<string>): Promise<number>;
+  gqExtend(prefix: string, ...args: Array<string>): Promise<Array<string>>;
+  gqReap(prefix: string, ...args: Array<string>): Promise<number>;
+  gqSetRate(prefix: string, ...args: Array<string>): Promise<number>;
+  gqStats(prefix: string): Promise<Array<number>>;
 }
 
 type ScriptName = keyof typeof SCRIPTS;
@@ -119,9 +119,9 @@ type ArgsOf<N extends ScriptName> = Record<(typeof SCRIPTS)[N]["args"][number], 
 function argv<N extends ScriptName>(
   name: N,
   values: ArgsOf<N>,
-  rest: readonly string[] = [],
-): string[] {
-  const names: readonly (keyof ArgsOf<N>)[] = SCRIPTS[name].args;
+  rest: ReadonlyArray<string> = [],
+): Array<string> {
+  const names: ReadonlyArray<keyof ArgsOf<N>> = SCRIPTS[name].args;
   return [...names.map((key) => String(values[key])), ...rest];
 }
 
@@ -132,6 +132,7 @@ export function defineGroupedCommands(client: Redis): GroupedRedis {
   }
   // SAFETY: the loop above registers one command per generated script, and the
   // names in `GroupedRedis` are the same `command`s as `SCRIPTS` (the test checks).
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY above
   return client as GroupedRedis;
 }
 
@@ -173,7 +174,7 @@ export class GroupedQueue {
     return added === 1;
   }
 
-  async claim(max: number): Promise<GroupedItem[]> {
+  async claim(max: number): Promise<Array<GroupedItem>> {
     return (await this.poll(max)).items;
   }
 
@@ -240,8 +241,10 @@ export class GroupedQueue {
   }
 
   /** Renews every lease at once; returns the ids whose lease was lost. */
-  async extend(leases: readonly GroupedLease[]): Promise<string[]> {
-    if (leases.length === 0) return [];
+  async extend(leases: ReadonlyArray<GroupedLease>): Promise<Array<string>> {
+    if (leases.length === 0) {
+      return [];
+    }
     const pairs = leases.flatMap((l) => [l.id, l.token]);
     return this.redis.gqExtend(
       this.prefix,
@@ -288,10 +291,14 @@ export class GroupedQueue {
    * each one: `alias` points each one's key at the item, and `hasAlias` asks
    * whether its item is still in the queue. The TTL only clears the pointer.
    */
-  async alias(keys: string[], itemId: string, ttlMs: number): Promise<void> {
-    if (keys.length === 0) return;
+  async alias(keys: Array<string>, itemId: string, ttlMs: number): Promise<void> {
+    if (keys.length === 0) {
+      return;
+    }
     const batch = this.redis.multi();
-    for (const key of keys) batch.set(`${this.prefix}alias:${key}`, itemId, "PX", ttlMs);
+    for (const key of keys) {
+      batch.set(`${this.prefix}alias:${key}`, itemId, "PX", ttlMs);
+    }
     await batch.exec();
   }
 
@@ -326,9 +333,13 @@ export class GroupedQueue {
   /** The rate `claim` applies to the group now; `null` = no bucket. */
   async groupRate(group: string): Promise<GroupRate | null> {
     const [r, b] = await this.redis.hmget(`${this.prefix}rate:${group}`, "r", "b");
-    if (r !== null && b !== null) return { ratePerSecond: Number(r), burst: Number(b) };
+    if (r !== null && b !== null) {
+      return { ratePerSecond: Number(r), burst: Number(b) };
+    }
     const ratePerSecond = this.options.ratePerSecond ?? 0;
-    if (ratePerSecond <= 0) return null;
+    if (ratePerSecond <= 0) {
+      return null;
+    }
     return { ratePerSecond, burst: this.options.burst ?? Math.max(1, ratePerSecond) };
   }
 
@@ -366,7 +377,7 @@ const FIELDS_PER_ITEM = 8;
 
 function toPoll(flat: ScriptList): GroupedPoll {
   const [waitMs = -1, ...fields] = flat;
-  const items: GroupedItem[] = [];
+  const items: Array<GroupedItem> = [];
   for (let i = 0; i + FIELDS_PER_ITEM - 1 < fields.length; i += FIELDS_PER_ITEM) {
     items.push({
       id: String(fields[i]),

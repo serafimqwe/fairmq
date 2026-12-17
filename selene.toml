@@ -1,0 +1,5 @@
+std = "valkey"
+
+[config]
+# One-line `if ... then ... end` is the style here (StyLua's collapse_simple_statement).
+multiple_statements = { one_line_if = "allow" }

@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { setTimeout as sleep } from "node:timers/promises";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AddressInfo } from "node:net";
 import { Redis } from "ioredis";
 import {
@@ -7,15 +8,15 @@ import {
   GroupedDefer,
   GroupedQueue,
   startGroupedWorker,
-  type GroupedLogger,
 } from "../src/index.js";
+import type { GroupedLogger } from "../src/index.js";
 import { startTestRedis } from "./redis-container.js";
 
 let stop: () => Promise<void>;
 let url: string;
 let redis: ReturnType<typeof defineGroupedCommands>;
 
-const silent: GroupedLogger = { warn: () => undefined, error: () => undefined };
+const silent: GroupedLogger = { warn: () => {}, error: () => {} };
 
 beforeAll(async () => {
   ({ url, stop } = await startTestRedis());
@@ -33,7 +34,7 @@ beforeEach(async () => {
 });
 
 function queue(opts: Partial<GroupedQueue["options"]> = {}): GroupedQueue {
-  return new GroupedQueue(redis, { name: "t", ordered: true, leaseMs: 5_000, ...opts });
+  return new GroupedQueue(redis, { name: "t", ordered: true, leaseMs: 5000, ...opts });
 }
 
 async function add(q: GroupedQueue, id: string, group: string, sub: string, delayMs = 0) {
@@ -50,17 +51,21 @@ describe("grouped queue", () => {
 
   it("serves one item per subgroup at a time, in order, when ordered", async () => {
     const q = queue();
-    for (const id of ["1", "2", "3"]) await add(q, id, "g", "conv");
+    for (const id of ["1", "2", "3"]) {
+      await add(q, id, "g", "conv");
+    }
     const first = await q.claim(10);
     expect(first.map((i) => i.id)).toEqual(["1"]);
     expect(await q.claim(10)).toEqual([]);
-    await q.ack("1", first[0]!.token);
+    await q.ack("1", first[0].token);
     expect((await q.claim(10)).map((i) => i.id)).toEqual(["2"]);
   });
 
   it("rotates groups so a big group does not hold a small one", async () => {
     const q = queue({ ordered: false });
-    for (let i = 0; i < 50; i += 1) await add(q, `big-${i}`, "big", "s");
+    for (let i = 0; i < 50; i += 1) {
+      await add(q, `big-${i}`, "big", "s");
+    }
     await add(q, "small-0", "small", "s");
     const claimed = await q.claim(3);
     expect(claimed.map((i) => i.group)).toContain("small");
@@ -68,9 +73,13 @@ describe("grouped queue", () => {
 
   it("alternates groups even when every claim takes a single item", async () => {
     const q = queue({ ordered: false });
-    for (let i = 0; i < 20; i += 1) await add(q, `big-${i}`, "big", `s${i}`);
-    for (let i = 0; i < 3; i += 1) await add(q, `small-${i}`, "small", `s${i}`);
-    const order: string[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      await add(q, `big-${i}`, "big", `s${i}`);
+    }
+    for (let i = 0; i < 3; i += 1) {
+      await add(q, `small-${i}`, "small", `s${i}`);
+    }
+    const order: Array<string> = [];
     let [item] = await q.claim(1);
     while (item !== undefined && order.length < 6) {
       order.push(item.group);
@@ -81,7 +90,9 @@ describe("grouped queue", () => {
 
   it("admits at claim by the group's bucket", async () => {
     const q = queue({ ordered: false, ratePerSecond: 2, burst: 2 });
-    for (let i = 0; i < 10; i += 1) await add(q, `x-${i}`, "num", "s");
+    for (let i = 0; i < 10; i += 1) {
+      await add(q, `x-${i}`, "num", "s");
+    }
     await add(q, "other", "num2", "s");
     const claimed = await q.claim(10);
     expect(claimed.filter((i) => i.group === "num")).toHaveLength(2);
@@ -106,12 +117,14 @@ describe("grouped queue", () => {
 
   it("gives a parked group its turn back when its rate goes up", async () => {
     const q = queue({ ordered: false, ratePerSecond: 0.1, burst: 1 });
-    for (let i = 0; i < 3; i += 1) await add(q, `x-${i}`, "num", `s${i}`);
+    for (let i = 0; i < 3; i += 1) {
+      await add(q, `x-${i}`, "num", `s${i}`);
+    }
     expect(await q.claim(10)).toHaveLength(1);
     // Out of tokens: the next one only in 10 s. The new rate cannot wait that long.
     expect(await q.claim(10)).toHaveLength(0);
     await q.setGroupRate("num", { ratePerSecond: 50, burst: 2 });
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await sleep(60);
     expect((await q.claim(10)).length).toBeGreaterThan(0);
   });
 
@@ -126,7 +139,7 @@ describe("grouped queue", () => {
     await add(q, "later", "g", "s", 300);
     expect(await q.claim(1)).toEqual([]);
     expect((await q.stats()).deferred).toBe(1);
-    await new Promise((r) => setTimeout(r, 350));
+    await sleep(350);
     expect((await q.claim(1)).map((i) => i.id)).toEqual(["later"]);
   });
 
@@ -135,10 +148,10 @@ describe("grouped queue", () => {
     await add(q, "1", "g", "s");
     await add(q, "2", "g", "s");
     const [first] = await q.claim(1);
-    await q.fail("1", first!.token, 0, { countAttempt: false });
+    await q.fail("1", first.token, 0, { countAttempt: false });
     let next = await q.claim(5);
     expect(next.map((i) => [i.id, i.attempts])).toEqual([["1", 0]]);
-    await q.fail("1", next[0]!.token, 0, { countAttempt: true });
+    await q.fail("1", next[0].token, 0, { countAttempt: true });
     next = await q.claim(5);
     expect(next.map((i) => [i.id, i.attempts])).toEqual([["1", 1]]);
   });
@@ -147,16 +160,18 @@ describe("grouped queue", () => {
     const q = queue({ leaseMs: 50 });
     await add(q, "1", "g", "s");
     await q.claim(1);
-    await new Promise((r) => setTimeout(r, 80));
+    await sleep(80);
     expect(await q.reap()).toBe(1);
     expect((await q.claim(1)).map((i) => i.attempts)).toEqual([1]);
   });
 
   it("delivers each conversation in order with many concurrent slots", async () => {
-    const q = queue({ leaseMs: 5_000 });
-    const seen = new Map<string, number[]>();
+    const q = queue({ leaseMs: 5000 });
+    const seen = new Map<string, Array<number>>();
     for (let n = 0; n < 20; n += 1) {
-      for (const conv of ["a", "b", "c"]) await add(q, `${conv}-${n}`, "num", conv);
+      for (const conv of ["a", "b", "c"]) {
+        await add(q, `${conv}-${n}`, "num", conv);
+      }
     }
     const blocking = new Redis(url);
     let deferredOnce = false;
@@ -172,14 +187,14 @@ describe("grouped queue", () => {
           deferredOnce = true;
           throw new GroupedDefer(20);
         }
-        await new Promise((r) => setTimeout(r, Math.random() * 5));
+        await sleep(Math.random() * 5);
         const [conv = "", n = "0"] = item.id.split("-");
         seen.set(conv, [...(seen.get(conv) ?? []), Number(n)]);
       },
     });
     const deadline = Date.now() + 10_000;
     while ([...seen.values()].flat().length < 60 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
+      await sleep(20);
     }
     await worker.stop();
     await blocking.quit();
@@ -195,13 +210,13 @@ describe("grouped queue", () => {
     await add(q, "seq-1", "num", "conv");
     expect(await q.hasAlias("m2")).toBe(true);
     const [item] = await q.claim(1);
-    await q.ack(item!.id, item!.token);
+    await q.ack(item.id, item.token);
     expect(await q.hasAlias("m2")).toBe(false);
     expect(await q.hasAlias("never")).toBe(false);
   });
 
   it("resumes from the payload a defer leaves, and counts only when asked", async () => {
-    const q = queue({ leaseMs: 5_000 });
+    const q = queue({ leaseMs: 5000 });
     await add(q, "seq", "num", "conv");
     const blocking = new Redis(url);
     const runs: Array<{ payload: string; attempts: number }> = [];
@@ -214,15 +229,17 @@ describe("grouped queue", () => {
       log: silent,
       handler: async (item) => {
         runs.push({ payload: item.payload, attempts: item.attempts });
-        if (item.payload === "seq") throw new GroupedDefer(10, { payload: "cursor-1" });
+        if (item.payload === "seq") {
+          throw new GroupedDefer(10, { payload: "cursor-1" });
+        }
         if (item.payload === "cursor-1") {
           throw new GroupedDefer(10, { payload: "cursor-2", countAttempt: true });
         }
       },
     });
-    const deadline = Date.now() + 5_000;
+    const deadline = Date.now() + 5000;
     while (runs.length < 3 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
+      await sleep(20);
     }
     await worker.stop();
     await blocking.quit();
@@ -241,20 +258,20 @@ describe("ownership, wake and counters", () => {
     await add(q, "1", "g", "conv");
     await add(q, "2", "g", "conv");
     const [zombie] = await q.claim(1);
-    await new Promise((r) => setTimeout(r, 80));
+    await sleep(80);
     expect(await q.reap()).toBe(1);
     const [owner] = await q.claim(1);
-    expect(owner!.id).toBe("1");
-    expect(owner!.token).not.toBe(zombie!.token);
+    expect(owner.id).toBe("1");
+    expect(owner.token).not.toBe(zombie.token);
 
-    expect(await q.ack("1", zombie!.token)).toBe(false);
-    expect(await q.fail("1", zombie!.token, 0, { countAttempt: true })).toBe(false);
-    expect(await q.extend([zombie!])).toEqual(["1"]);
+    expect(await q.ack("1", zombie.token)).toBe(false);
+    expect(await q.fail("1", zombie.token, 0, { countAttempt: true })).toBe(false);
+    expect(await q.extend([zombie])).toEqual(["1"]);
     // "2" stays stuck behind "1", which still belongs to the new owner.
     expect(await q.claim(5)).toEqual([]);
     expect(await q.has("1")).toBe(true);
 
-    expect(await q.ack("1", owner!.token)).toBe(true);
+    expect(await q.ack("1", owner.token)).toBe(true);
     expect((await q.claim(5)).map((i) => i.id)).toEqual(["2"]);
     const { counters } = await q.stats();
     expect(counters).toMatchObject({ done: 1, reaped: 1, stale: 2 });
@@ -262,11 +279,13 @@ describe("ownership, wake and counters", () => {
 
   it("renews every lease in one call", async () => {
     const q = queue({ ordered: false, leaseMs: 100 });
-    for (const id of ["a", "b"]) await add(q, id, "g", id);
+    for (const id of ["a", "b"]) {
+      await add(q, id, "g", id);
+    }
     const items = await q.claim(2);
-    await new Promise((r) => setTimeout(r, 60));
+    await sleep(60);
     expect(await q.extend(items)).toEqual([]);
-    await new Promise((r) => setTimeout(r, 60));
+    await sleep(60);
     expect(await q.reap()).toBe(0);
   });
 
@@ -276,7 +295,7 @@ describe("ownership, wake and counters", () => {
     await add(q, "2", "g", "s");
     for (let attempt = 0; attempt < 2; attempt++) {
       expect((await q.claim(1)).map((i) => [i.id, i.attempts])).toEqual([["1", attempt]]);
-      await new Promise((r) => setTimeout(r, 80));
+      await sleep(80);
       expect(await q.reap(100, 0, 2)).toBe(1);
     }
     expect(await q.has("1")).toBe(false);
@@ -302,7 +321,9 @@ describe("ownership, wake and counters", () => {
 
   it("tells how long until the group's next token", async () => {
     const q = queue({ ordered: false, ratePerSecond: 10, burst: 1 });
-    for (const id of ["a", "b"]) await add(q, id, "g", id);
+    for (const id of ["a", "b"]) {
+      await add(q, id, "g", id);
+    }
     expect((await q.poll(5)).items).toHaveLength(1);
     const poll = await q.poll(5);
     expect(poll.items).toEqual([]);
@@ -315,25 +336,29 @@ describe("ownership, wake and counters", () => {
     await add(q, "1", "g", "conv");
     await add(q, "2", "g", "conv");
     const [first] = await q.claim(1);
-    const poll = await q.ackAndPoll("1", first!.token, 1);
+    const poll = await q.ackAndPoll("1", first.token, 1);
     expect(poll.acked).toBe(true);
     expect(poll.items.map((i) => i.id)).toEqual(["2"]);
   });
 
   it("keeps the wake marker at two members whatever the load", async () => {
     const q = queue({ ordered: false });
-    for (let i = 0; i < 50; i++) await add(q, `n${i}`, "g", `s${i}`, i % 2 === 0 ? 0 : 500);
+    for (let i = 0; i < 50; i++) {
+      await add(q, `n${i}`, "g", `s${i}`, i % 2 === 0 ? 0 : 500);
+    }
     expect(await redis.zcard(q.wakeKey)).toBe(2);
   });
 
   it("counts what leaves and what comes back", async () => {
     const q = queue({ ordered: false });
-    for (const id of ["a", "b", "c", "d"]) await add(q, id, "g", id);
+    for (const id of ["a", "b", "c", "d"]) {
+      await add(q, id, "g", id);
+    }
     const [a, b, c, d] = await q.claim(4);
-    await q.ack(a!.id, a!.token);
-    await q.ack(b!.id, b!.token, "dropped");
-    await q.fail(c!.id, c!.token, 0, { countAttempt: true });
-    await q.fail(d!.id, d!.token, 0, { countAttempt: false });
+    await q.ack(a.id, a.token);
+    await q.ack(b.id, b.token, "dropped");
+    await q.fail(c.id, c.token, 0, { countAttempt: true });
+    await q.fail(d.id, d.token, 0, { countAttempt: false });
     const { counters } = await q.stats();
     expect(counters).toEqual({
       done: 1,
@@ -350,7 +375,7 @@ describe("worker idle wait", () => {
   it("starts a delayed item on time and stops without waiting out the idle", async () => {
     const q = queue({ ordered: false });
     const blocking = new Redis(url, { maxRetriesPerRequest: null });
-    const started: number[] = [];
+    const started: Array<number> = [];
     const worker = startGroupedWorker({
       queue: q,
       blocking,
@@ -363,11 +388,11 @@ describe("worker idle wait", () => {
         started.push(Date.now());
       },
     });
-    await new Promise((r) => setTimeout(r, 100));
+    await sleep(100);
     const due = Date.now() + 150;
     await add(q, "later", "g", "s", 150);
     while (started.length === 0 && Date.now() < due + 2000) {
-      await new Promise((r) => setTimeout(r, 5));
+      await sleep(5);
     }
     const late = (started[0] ?? Infinity) - due;
     expect(late).toBeGreaterThanOrEqual(-5);
@@ -382,11 +407,8 @@ describe("worker idle wait", () => {
   it("finishes the items in flight on stop and takes no new ones", async () => {
     const q = queue({ ordered: false });
     const blocking = new Redis(url, { maxRetriesPerRequest: null });
-    let release = () => undefined as void;
-    const gate = new Promise<void>((r) => {
-      release = r;
-    });
-    const started: string[] = [];
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const started: Array<string> = [];
     const worker = startGroupedWorker({
       queue: q,
       blocking,
@@ -399,8 +421,12 @@ describe("worker idle wait", () => {
         await gate;
       },
     });
-    for (const id of ["a", "b", "c"]) await add(q, id, id, "s");
-    while (started.length < 2) await new Promise((r) => setTimeout(r, 5));
+    for (const id of ["a", "b", "c"]) {
+      await add(q, id, id, "s");
+    }
+    while (started.length < 2) {
+      await sleep(5);
+    }
     const stopped = worker.stop();
     release();
     await stopped;
@@ -422,14 +448,16 @@ describe("worker idle wait", () => {
       backoffMs: () => 0,
       log: silent,
       drainTimeoutMs: 50,
-      handler: () => new Promise(() => undefined),
+      handler: () => new Promise(() => {}),
     });
     await add(q, "stuck", "g", "s");
-    while (worker.active === 0) await new Promise((r) => setTimeout(r, 5));
+    while (worker.active === 0) {
+      await sleep(5);
+    }
     const stopAt = Date.now();
     await worker.stop();
     expect(Date.now() - stopAt).toBeLessThan(500);
-    await new Promise((r) => setTimeout(r, 300));
+    await sleep(300);
     expect(await q.reap(100, 0, 3)).toBe(1);
     expect((await q.claim(1)).map((i) => [i.id, i.attempts])).toEqual([["stuck", 1]]);
     await blocking.quit();
@@ -437,12 +465,14 @@ describe("worker idle wait", () => {
 
   it("gets past a blocking connection that never answers", async () => {
     const { createServer } = await import("node:net");
-    const silentServer = createServer(() => undefined);
-    await new Promise<void>((r) => silentServer.listen(0, "127.0.0.1", () => r()));
+    const silentServer = createServer(() => {});
+    await new Promise<void>((r) => {
+      silentServer.listen(0, "127.0.0.1", () => r());
+    });
     // SAFETY: a TCP server listening on a port returns `AddressInfo`.
     const { port } = silentServer.address() as AddressInfo;
     const stuck = new Redis({ port, host: "127.0.0.1", maxRetriesPerRequest: null });
-    stuck.on("error", () => undefined);
+    stuck.on("error", () => {});
 
     const q = queue({ ordered: false });
     let done = false;
@@ -459,11 +489,9 @@ describe("worker idle wait", () => {
         done = true;
       },
     });
-    await new Promise((r) => setTimeout(r, 300));
+    await sleep(300);
     await add(q, "x", "g", "s", 100);
-    const deadline = Date.now() + 5000;
-    while (!done && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
-    expect(done).toBe(true);
+    await vi.waitFor(() => expect(done).toBe(true), { timeout: 5000, interval: 20 });
     await worker.stop();
     stuck.disconnect();
     silentServer.close();
@@ -473,7 +501,7 @@ describe("worker idle wait", () => {
 describe("worker idle wait under churn", () => {
   it("starts delayed items on time with several idle workers racing", async () => {
     const q = queue({ ordered: false });
-    const late: number[] = [];
+    const late: Array<number> = [];
     const connections = [0, 1, 2, 3].map(() => new Redis(url, { maxRetriesPerRequest: null }));
     const workers = connections.map((blocking) =>
       startGroupedWorker({
@@ -488,7 +516,7 @@ describe("worker idle wait under churn", () => {
         },
       }),
     );
-    await new Promise((r) => setTimeout(r, 200));
+    await sleep(200);
     const N = 1500;
     for (let i = 0; i < N; i++) {
       const delayMs = Math.floor(Math.random() * 500);
@@ -499,10 +527,14 @@ describe("worker idle wait under churn", () => {
         payload: String(Date.now() + delayMs),
         delayMs,
       });
-      if (i % 10 === 9) await new Promise((r) => setTimeout(r, 5));
+      if (i % 10 === 9) {
+        await sleep(5);
+      }
     }
     const deadline = Date.now() + 5000;
-    while (late.length < N && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    while (late.length < N && Date.now() < deadline) {
+      await sleep(20);
+    }
     await Promise.all(workers.map((w) => w.stop()));
     await Promise.all(connections.map((c) => c.quit()));
     late.sort((a, b) => a - b);

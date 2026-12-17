@@ -162,14 +162,14 @@ more attempt and, when the lease expires on the last one, drops it (`dropped`).
 
 ### Scheduling and priority
 
-| What | Status |
-|---|---|
-| Delay (`delayMs` on `add`, `GroupedDefer`) | Covered, with ms precision: p99 delay of 2–3 ms measured (see [Performance](#performance)) |
-| Rate limit per tenant or key | Covered: the group is the key (a phone number, a tenant), with its own bucket and a rate that can be changed while the queue runs ([Per-group limits](#per-group-limits-at-runtime)) |
-| Fairness between tenants | Covered: the rotation between groups. A tenant with 10k items does not hold back a tenant with one |
-| Deduplication | Covered: `add` is idempotent by `id` while the item is in the queue |
-| Priority | **Not covered.** Within a queue, rotation applies, not priority. The way is one queue per class (replies in one, campaign in another, as in example 6), each with its own workers and slice of the limit |
-| Cron (repeated jobs) | **Not covered.** An outside scheduler (the system cron, a timer) does `add` with one `id` per window, and the idempotent `add` prevents duplicates across hosts |
+| What                                       | Status                                                                                                                                                                                                   |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Delay (`delayMs` on `add`, `GroupedDefer`) | Covered, with ms precision: p99 delay of 2–3 ms measured (see [Performance](#performance))                                                                                                               |
+| Rate limit per tenant or key               | Covered: the group is the key (a phone number, a tenant), with its own bucket and a rate that can be changed while the queue runs ([Per-group limits](#per-group-limits-at-runtime))                     |
+| Fairness between tenants                   | Covered: the rotation between groups. A tenant with 10k items does not hold back a tenant with one                                                                                                       |
+| Deduplication                              | Covered: `add` is idempotent by `id` while the item is in the queue                                                                                                                                      |
+| Priority                                   | **Not covered.** Within a queue, rotation applies, not priority. The way is one queue per class (replies in one, campaign in another, as in example 6), each with its own workers and slice of the limit |
+| Cron (repeated jobs)                       | **Not covered.** An outside scheduler (the system cron, a timer) does `add` with one `id` per window, and the idempotent `add` prevents duplicates across hosts                                          |
 
 ### Observability: pending, failing, slow
 
@@ -201,15 +201,15 @@ docker run -d --rm -p 6379:6379 valkey/valkey:8-alpine
 pnpm example examples/04-batching.ts
 ```
 
-| Example | What it shows | Output of one run |
-|---|---|---|
-| `01-fair-groups.ts` | A customer with 1,000 items does not hold back the one that arrives with 5 | the 5 come out at positions 2, 4, 6, 8 and 10 of 1,005; in FIFO they would be the last |
-| `02-ordered-subgroups.ts` | 50 conversations in parallel, each in arrival order | 1,000 messages, 16 in parallel, 0 conversations out of order |
-| `03-rate-per-group.ts` | Quota of 20/s per phone number, applied in `claim` | ~20 per second per phone number after the burst; 200 sends in ~4 s |
-| `04-batching.ts` | Batched receipts with `createMicroBatcher`: one write per batch, retry per item | 2,000 receipts, 41 round trips to the database (20 batches of up to 100 + the `failed` ones, one by one) |
-| `05-defer-and-steps.ts` | `GroupedDefer`: `Retry-After` without spending an attempt, and a sequence that keeps its step | three bubbles with a 0.5 s pause and a 429 in the middle, without resending anything |
-| `06-split-campaign-and-replies.ts` | Campaign and conversation in separate queues, each with its own slice of the phone number's limit | single queue: the reply waits ~26 s behind 1,000 templates; two queues (30/s + 40/s): reply p50 164 ms, campaign at 30/s, phone number peak 75/s (limit 80) |
-| `07-dynamic-number-limits.ts` | Each phone number's limit changes while the queue runs: `splitBudget` divides, `setGroupRate` applies | phone-a goes up from 80 to 200/s at second 5 and goes from 70 to 175/s the next second; phone-b drops from 200 to 20/s at second 10 and goes to ~16/s |
+| Example                            | What it shows                                                                                         | Output of one run                                                                                                                                           |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `01-fair-groups.ts`                | A customer with 1,000 items does not hold back the one that arrives with 5                            | the 5 come out at positions 2, 4, 6, 8 and 10 of 1,005; in FIFO they would be the last                                                                      |
+| `02-ordered-subgroups.ts`          | 50 conversations in parallel, each in arrival order                                                   | 1,000 messages, 16 in parallel, 0 conversations out of order                                                                                                |
+| `03-rate-per-group.ts`             | Quota of 20/s per phone number, applied in `claim`                                                    | ~20 per second per phone number after the burst; 200 sends in ~4 s                                                                                          |
+| `04-batching.ts`                   | Batched receipts with `createMicroBatcher`: one write per batch, retry per item                       | 2,000 receipts, 41 round trips to the database (20 batches of up to 100 + the `failed` ones, one by one)                                                    |
+| `05-defer-and-steps.ts`            | `GroupedDefer`: `Retry-After` without spending an attempt, and a sequence that keeps its step         | three bubbles with a 0.5 s pause and a 429 in the middle, without resending anything                                                                        |
+| `06-split-campaign-and-replies.ts` | Campaign and conversation in separate queues, each with its own slice of the phone number's limit     | single queue: the reply waits ~26 s behind 1,000 templates; two queues (30/s + 40/s): reply p50 164 ms, campaign at 30/s, phone number peak 75/s (limit 80) |
+| `07-dynamic-number-limits.ts`      | Each phone number's limit changes while the queue runs: `splitBudget` divides, `setGroupRate` applies | phone-a goes up from 80 to 200/s at second 5 and goes from 70 to 175/s the next second; phone-b drops from 200 to 20/s at second 10 and goes to ~16/s       |
 
 Example 6 is the design of getbots' `campaign` and `response` queues. In a
 single queue, rotation is between GROUPS (phone numbers); within the phone number, campaign and
@@ -243,7 +243,10 @@ hand-picked split and throws `BudgetExceededError` if it does not add up:
 
 ```ts
 const slices = splitBudget(
-  [{ name: "response", weight: 4 }, { name: "campaign", weight: 3 }],
+  [
+    { name: "response", weight: 4 },
+    { name: "campaign", weight: 3 },
+  ],
   { limitPerSecond: 200, headroomPerSecond: 25 },
 ); // response 100/s (burst 2), campaign 75/s (burst 2)
 for (const s of slices) await queues[s.name].setGroupRate(phone, s);
@@ -297,13 +300,13 @@ processes against an empty Valkey and measures, from outside, throughput, script
 CPU, deferred-item delay, order and per-group rate. Median of three
 alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 processes × 64 slots:
 
-| Scenario | Before (`d8b0b36`) | Now |
-|---|---|---|
-| 100k unordered items, 1,000 groups | 62.8k/s · 13.4 ms CPU/k | 54.3k/s · 16.9 ms CPU/k |
-| 100k ordered, 5,000 conversations | 50.3k/s · 17.4 ms CPU/k | 49.2k/s · 19.6 ms CPU/k · 0 out of order |
-| Deferred item, p99 / max delay | 117–174 ms / ~200 ms | 2–3 ms / 4–14 ms |
-| 20 groups at 30/s, burst 2 | 12.9–15.4/s | 30.2/s |
-| 256 idle slots, calls/s | ~61 | 0.8 |
+| Scenario                           | Before (`d8b0b36`)      | Now                                      |
+| ---------------------------------- | ----------------------- | ---------------------------------------- |
+| 100k unordered items, 1,000 groups | 62.8k/s · 13.4 ms CPU/k | 54.3k/s · 16.9 ms CPU/k                  |
+| 100k ordered, 5,000 conversations  | 50.3k/s · 17.4 ms CPU/k | 49.2k/s · 19.6 ms CPU/k · 0 out of order |
+| Deferred item, p99 / max delay     | 117–174 ms / ~200 ms    | 2–3 ms / 4–14 ms                         |
+| 20 groups at 30/s, burst 2         | 12.9–15.4/s             | 30.2/s                                   |
+| 256 idle slots, calls/s            | ~61                     | 0.8                                      |
 
 The cost shows up in draining the unordered queue: −14% throughput and +26% CPU
 per item, from the owner token, the counters and the rotation's microsecond

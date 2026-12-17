@@ -26,7 +26,7 @@ for (let m = 0; m < MESSAGES; m++) {
   }
 }
 
-const seen = new Map<string, number[]>();
+const seen = new Map<string, Array<number>>();
 let maxParallel = 0;
 const worker = startGroupedWorker({
   queue,

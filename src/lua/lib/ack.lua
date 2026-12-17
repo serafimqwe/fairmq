@@ -16,7 +16,11 @@ local function ack(id, tk, ordered, outcome, now)
   if ordered ~= '1' then return 1 end
   local g, s = f[1], f[2]
   local sk = subKey(g, s)
-  if redis.call('LINDEX', sk, 0) == id then redis.call('LPOP', sk) else redis.call('LREM', sk, 1, id) end
+  if redis.call('LINDEX', sk, 0) == id then
+    redis.call('LPOP', sk)
+  else
+    redis.call('LREM', sk, 1, id)
+  end
   local nextId = redis.call('LINDEX', sk, 0)
   if nextId then
     local nb = tonumber(redis.call('HGET', P .. 'item:' .. nextId, 'nb')) or 0

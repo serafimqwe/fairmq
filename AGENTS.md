@@ -70,7 +70,12 @@ Each step ends in a state you can check.
    string; store ids, not content or personal data.
 
    ```ts
-   await queue.add({ id: message.id, group: phoneId, sub: conversationId, payload: JSON.stringify({ messageId: message.id }) });
+   await queue.add({
+     id: message.id,
+     group: phoneId,
+     sub: conversationId,
+     payload: JSON.stringify({ messageId: message.id }),
+   });
    ```
 
    In an HTTP route, the producer's client uses
