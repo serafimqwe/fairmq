@@ -385,6 +385,11 @@ export class GroupedQueue {
    * Read-only and bounded by `limit`; an item that moves between pages may be missed or repeated.
    */
   async list(state: GroupedItemState, opts: GroupedListOptions = {}): Promise<GroupedItemPage> {
+    if (!ITEM_STATES.has(state)) {
+      throw new TypeError(
+        `unknown state ${JSON.stringify(state)}; expected awaiting, deferred or inflight`,
+      );
+    }
     const limit = opts.limit ?? LIST_DEFAULT_LIMIT;
     if (!Number.isInteger(limit) || limit < 1) {
       throw new RangeError(`list needs an integer limit >= 1 (got ${limit})`);
@@ -442,6 +447,7 @@ function toPoll(flat: ScriptList): GroupedPoll {
   return { items, waitMs: Number(waitMs) };
 }
 
+const ITEM_STATES: ReadonlySet<string> = new Set(["awaiting", "deferred", "inflight"]);
 const LIST_DEFAULT_LIMIT = 100;
 const LIST_MAX_LIMIT = 1000;
 const FIELDS_PER_INFO = 9;

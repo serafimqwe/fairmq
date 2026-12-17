@@ -157,6 +157,15 @@ describe("list", () => {
     expect(page.cursor).not.toBeNull();
   });
 
+  it("rejects an unknown state before calling Valkey", async () => {
+    const q = queue();
+    // A JavaScript caller can pass any string.
+    const state = "x" as GroupedItemState;
+    await expect(q.list(state)).rejects.toThrow(
+      new TypeError('unknown state "x"; expected awaiting, deferred or inflight'),
+    );
+  });
+
   it("rejects a bad limit or cursor", async () => {
     const q = queue();
     await expect(q.list("awaiting", { limit: 0 })).rejects.toThrow(RangeError);
