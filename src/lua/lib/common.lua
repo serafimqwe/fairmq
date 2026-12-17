@@ -15,13 +15,13 @@ local function subKey(g, s)
   return P .. 'sub:' .. g .. ':' .. s
 end
 
-local function rescoreGroup(g, floor)
-  local head = redis.call('ZRANGE', P .. 'subs:' .. g, 0, 0, 'WITHSCORES')
-  if #head == 0 then
+-- `headScore`: the score of the group's first subgroup, nil when it has none.
+local function placeGroup(g, headScore, floor)
+  if headScore == nil then
     redis.call('ZREM', P .. 'ready', g)
     return
   end
-  local score = tonumber(head[2])
+  local score = tonumber(headScore)
   if floor ~= nil and score < floor then score = floor end
   redis.call('ZADD', P .. 'ready', string.format('%.3f', score), g)
 end
