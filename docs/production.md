@@ -236,8 +236,9 @@ having:
 | Valkey memory      | > 70% of `maxmemory`                           | backlog; `add` is going to fail with OOM                              |
 
 The counters only grow (Prometheus counter format); the rate is the
-derivative. fairqueue doesn't measure handler duration: measure it inside the
-handler.
+derivative. For latency, record the worker's `onSettled` hook: `waitMs` (time
+ready in the queue, on Valkey's clock) and `runMs` (handler duration) per
+`outcome`.
 
 ## Short checklist
 

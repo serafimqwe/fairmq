@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import type { Redis } from "ioredis";
 import type { GroupedItem, GroupedOutcome, GroupedPoll, GroupedQueue } from "./queue.js";
 
@@ -17,11 +18,71 @@ export interface GroupedLogger {
   error(fields: GroupedLogFields, message: string): void;
 }
 
+/** What `onStart` receives, right before the handler runs. */
+export interface GroupedStartEvent {
+  item: GroupedItem;
+  /** Ms from `readyAt` to the claim, both on Valkey's clock. */
+  waitMs: number;
+}
+
+/**
+ * How an item left the handler: `done` and `dropped` left the queue; `retried` (attempt
+ * counted) and `deferred` went back; `lost`: another worker or the reaper has it now.
+ */
+export type GroupedSettledOutcome = "done" | "retried" | "deferred" | "dropped" | "lost";
+
+/** What `onSettled` receives, once per handler run, after the item's bookkeeping. */
+export interface GroupedSettledEvent {
+  item: GroupedItem;
+  outcome: GroupedSettledOutcome;
+  /** Ms from `readyAt` to the claim, both on Valkey's clock. */
+  waitMs: number;
+  /** The handler's duration, on the worker's clock. */
+  runMs: number;
+  /** What the handler threw; else, on `lost`, what Valkey threw, if anything. */
+  error?: unknown;
+}
+
+/**
+ * Synchronous observers of each item. A hook that throws is logged and never changes the
+ * item's outcome; `combineHooks` runs several sets.
+ */
+export interface GroupedWorkerHooks {
+  onStart?: (event: GroupedStartEvent) => void;
+  onSettled?: (event: GroupedSettledEvent) => void;
+}
+
+/** One set of hooks that runs every set in order; one set throwing does not skip the rest. */
+export function combineHooks(...sets: Array<GroupedWorkerHooks>): Required<GroupedWorkerHooks> {
+  function runAll<E>(call: (set: GroupedWorkerHooks, event: E) => void): (event: E) => void {
+    return (event) => {
+      const errors: Array<unknown> = [];
+      for (const set of sets) {
+        try {
+          call(set, event);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "several hooks failed");
+      }
+    };
+  }
+  return {
+    onStart: runAll((set, event) => set.onStart?.(event)),
+    onSettled: runAll((set, event) => set.onSettled?.(event)),
+  };
+}
+
 /**
  * Idle workers wait on `BZPOPMIN` and a local timer cuts the wait with `CLIENT UNBLOCK`:
  * Valkey's blocking timeout moves in ~100 ms steps (`hz 10`).
  */
-export interface GroupedWorkerOptions {
+export interface GroupedWorkerOptions extends GroupedWorkerHooks {
   queue: GroupedQueue;
   /** A dedicated connection with `maxRetriesPerRequest: null`: `BZPOPMIN` holds all of it. */
   blocking: Redis;
@@ -165,61 +226,69 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     wake?.();
   }
 
-  async function settle(item: GroupedItem): Promise<GroupedOutcome | "requeued"> {
-    try {
-      await opts.handler(item);
-      return "done";
-    } catch (error) {
-      const tries = item.attempts + 1;
-      if (GroupedDefer.is(error)) {
-        const countAttempt = error.opts.countAttempt === true;
-        if (countAttempt && tries >= opts.maxAttempts) {
-          log.error({ err: error, itemId: item.id, attempts: tries }, "grouped item dropped");
-          return "dropped";
-        }
-        const { payload } = error.opts;
-        const moved = await queue.fail(
-          item.id,
-          item.token,
-          error.delayMs,
-          payload === undefined ? { countAttempt } : { countAttempt, payload },
-        );
-        if (!moved) {
-          log.warn({ err: null, itemId: item.id }, "grouped lease lost before defer");
-        }
-        return "requeued";
-      }
-      const terminal = error instanceof Error && opts.isTerminal?.(error) === true;
-      if (terminal || tries >= opts.maxAttempts) {
-        log.error({ err: error, itemId: item.id, attempts: tries }, "grouped item dropped");
-        return "dropped";
-      }
-      log.warn({ err: error, itemId: item.id, attempts: tries }, "grouped item will retry");
-      const moved = await queue.fail(item.id, item.token, opts.backoffMs(tries), {
-        countAttempt: true,
-      });
-      if (!moved) {
-        log.warn({ err: null, itemId: item.id }, "grouped lease lost before retry");
-      }
-      return "requeued";
-    }
+  interface Settled {
+    outcome: GroupedSettledOutcome;
+    error?: unknown;
+    next: Array<GroupedItem>;
   }
 
-  async function finish(item: GroupedItem, outcome: GroupedOutcome): Promise<Array<GroupedItem>> {
-    if (!running) {
-      if (!(await queue.ack(item.id, item.token, outcome))) {
+  async function settleFailure(item: GroupedItem, error: unknown): Promise<Settled> {
+    const tries = item.attempts + 1;
+    if (GroupedDefer.is(error)) {
+      const countAttempt = error.opts.countAttempt === true;
+      if (countAttempt && tries >= opts.maxAttempts) {
+        log.error({ err: error, itemId: item.id, attempts: tries }, "grouped item dropped");
+        return finish(item, "dropped", error);
+      }
+      const { payload } = error.opts;
+      const moved = await queue.fail(
+        item.id,
+        item.token,
+        error.delayMs,
+        payload === undefined ? { countAttempt } : { countAttempt, payload },
+      );
+      if (!moved) {
+        log.warn({ err: null, itemId: item.id }, "grouped lease lost before defer");
+        return { outcome: "lost", error, next: [] };
+      }
+      // Matches the counters: a defer that spends an attempt counts as `retried`.
+      return { outcome: countAttempt ? "retried" : "deferred", error, next: [] };
+    }
+    const terminal = error instanceof Error && opts.isTerminal?.(error) === true;
+    if (terminal || tries >= opts.maxAttempts) {
+      log.error({ err: error, itemId: item.id, attempts: tries }, "grouped item dropped");
+      return finish(item, "dropped", error);
+    }
+    log.warn({ err: error, itemId: item.id, attempts: tries }, "grouped item will retry");
+    const moved = await queue.fail(item.id, item.token, opts.backoffMs(tries), {
+      countAttempt: true,
+    });
+    if (!moved) {
+      log.warn({ err: null, itemId: item.id }, "grouped lease lost before retry");
+      return { outcome: "lost", error, next: [] };
+    }
+    return { outcome: "retried", error, next: [] };
+  }
+
+  async function finish(
+    item: GroupedItem,
+    outcome: GroupedOutcome,
+    error?: unknown,
+  ): Promise<Settled> {
+    const settled = (acked: boolean, next: Array<GroupedItem>): Settled => {
+      if (!acked) {
         lost(item);
       }
-      return [];
+      return { outcome: acked ? outcome : "lost", error, next };
+    };
+    if (!running) {
+      return settled(await queue.ack(item.id, item.token, outcome), []);
     }
     const extraSlots = Math.max(0, freeSlots());
     slotsPromisedToPoll += extraSlots;
     try {
       const poll = await queue.ackAndPoll(item.id, item.token, extraSlots + 1, outcome);
-      if (!poll.acked) {
-        lost(item);
-      }
-      return poll.items;
+      return settled(poll.acked, poll.items);
     } finally {
       slotsPromisedToPoll -= extraSlots;
     }
@@ -229,19 +298,50 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     log.warn({ err: null, itemId: item.id }, "grouped lease lost; another worker owns the item");
   }
 
+  function callHook(name: keyof GroupedWorkerHooks, item: GroupedItem, call: () => void): void {
+    try {
+      // An async hook would leave a rejection unhandled; catch it the same way.
+      Promise.resolve<unknown>(call()).catch((error: unknown) => hookFailed(name, item, error));
+    } catch (error) {
+      hookFailed(name, item, error);
+    }
+  }
+
+  function hookFailed(name: keyof GroupedWorkerHooks, item: GroupedItem, error: unknown): void {
+    log.warn({ err: error, itemId: item.id }, `grouped ${name} hook failed`);
+  }
+
+  async function run(item: GroupedItem): Promise<{ error: unknown } | null> {
+    try {
+      await opts.handler(item);
+      return null;
+    } catch (error) {
+      return { error };
+    }
+  }
+
   function launch(item: GroupedItem): void {
     inFlight.set(item.id, item);
+    const waitMs = Math.max(0, item.claimedAt - item.readyAt);
+    callHook("onStart", item, () => opts.onStart?.({ item, waitMs }));
+    const startedAt = performance.now();
     void (async () => {
-      let next: Array<GroupedItem> = [];
+      let runMs = 0;
+      let failure: { error: unknown } | null = null;
+      let settled: Settled = { outcome: "lost", next: [] };
       try {
-        const outcome = await settle(item);
-        if (outcome !== "requeued") {
-          next = await finish(item, outcome);
-        }
+        failure = await run(item);
+        runMs = performance.now() - startedAt;
+        settled = failure ? await settleFailure(item, failure.error) : await finish(item, "done");
       } catch (error) {
         log.error({ err: error, itemId: item.id }, "grouped item bookkeeping failed");
+        settled = { outcome: "lost", error: failure ? failure.error : error, next: [] };
       } finally {
         inFlight.delete(item.id);
+        const { outcome, error, next } = settled;
+        callHook("onSettled", item, () =>
+          opts.onSettled?.({ item, outcome, waitMs, runMs, error }),
+        );
         for (const n of next) {
           launch(n);
         }

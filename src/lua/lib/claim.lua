@@ -93,6 +93,7 @@ local function claim(want, lease, ordered, rate, burst, waiter)
       end
     end
   end
+  table.insert(out, 1, now)
   table.insert(out, 1, waitMs)
   return out
 end

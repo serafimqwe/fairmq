@@ -18,11 +18,16 @@ export {
   type GroupRate,
 } from "./queue.js";
 export {
+  combineHooks,
   GroupedDefer,
   startGroupedWorker,
   type GroupedLogFields,
   type GroupedLogger,
+  type GroupedSettledEvent,
+  type GroupedSettledOutcome,
+  type GroupedStartEvent,
   type GroupedWorker,
+  type GroupedWorkerHooks,
   type GroupedWorkerOptions,
 } from "./worker.js";
 export { createMicroBatcher, type MicroBatcher } from "./batcher.js";

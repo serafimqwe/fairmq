@@ -26,6 +26,8 @@ export interface GroupedItem {
   attempts: number;
   enqueuedAt: number;
   readyAt: number;
+  /** When this `claim` took the item, on Valkey's clock like `readyAt`. */
+  claimedAt: number;
   /** The owner token of this `claim`: `ack`, `fail` and `extend` require it. */
   token: string;
 }
@@ -89,7 +91,7 @@ export interface GroupedQueueStats {
 export type GroupedItemState = "awaiting" | "deferred" | "inflight";
 
 /** An item as `get` and `list` see it; without the owner token, which would let the caller `ack` it. */
-export interface GroupedItemInfo extends Omit<GroupedItem, "token"> {
+export interface GroupedItemInfo extends Omit<GroupedItem, "token" | "claimedAt"> {
   state: GroupedItemState;
   /** When the lease of an in-flight item ends and `reap` may return it; `null` otherwise. */
   leaseEndsAt: number | null;
@@ -430,7 +432,7 @@ function itemArgs(input: GroupedAddInput) {
 const FIELDS_PER_ITEM = 8;
 
 function toPoll(flat: ScriptList): GroupedPoll {
-  const [waitMs = -1, ...fields] = flat;
+  const [waitMs = -1, now = 0, ...fields] = flat;
   const items: Array<GroupedItem> = [];
   for (let i = 0; i + FIELDS_PER_ITEM - 1 < fields.length; i += FIELDS_PER_ITEM) {
     items.push({
@@ -441,6 +443,7 @@ function toPoll(flat: ScriptList): GroupedPoll {
       attempts: Number(fields[i + 4]),
       enqueuedAt: Number(fields[i + 5]),
       readyAt: Number(fields[i + 6]),
+      claimedAt: Number(now),
       token: String(fields[i + 7]),
     });
   }

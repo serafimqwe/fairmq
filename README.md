@@ -211,11 +211,32 @@ score order (ready at, or lease end), read-only and at most 1000 items per call.
 It is a live view, not a snapshot: an item that changes state between two pages
 may be missed or seen twice.
 
-Missing: nothing measures **slowness**: there is no handler duration or histogram.
-Whoever needs it measures inside the handler. The numbers are also for the whole
-queue, with no per-group breakdown; `list` does not filter by group, so finding
-out which tenant is behind means paging through it. There is no ready-made exporter: `stats()` is what a metrics
-endpoint would read.
+**Slow:** the worker's `onStart` and `onSettled` hooks measure each item.
+`waitMs` is how long the item waited ready, from `readyAt` to its claim, both
+on Valkey's clock, so a worker whose clock is off still reports it right.
+`runMs` is the handler's duration. `onSettled` fires exactly once per handler
+run, with the outcome: `done`, `retried`, `deferred`, `dropped`, or `lost` (the
+lease passed to another worker, or Valkey failed the bookkeeping).
+
+```ts
+startGroupedWorker({
+  // ...
+  onSettled: ({ item, outcome, waitMs, runMs }) => {
+    waitHistogram.observe({ outcome }, waitMs);
+    runHistogram.observe({ outcome }, runMs);
+  },
+});
+```
+
+Hooks are synchronous and run on the item's path, so keep them cheap; one that
+throws is logged and doesn't change the item's outcome. `combineHooks(mine,
+adapter)` runs several sets.
+
+Missing: the numbers in `stats()` are for the whole queue, with no per-group
+breakdown; `list` does not filter by group, so finding out which tenant is
+behind means paging through it or a manual query (the hooks see `item.group`).
+There is no ready-made exporter: `stats()` and the hooks are what one would
+read.
 
 ## Examples
 
@@ -374,7 +395,7 @@ Still missing:
 
 - `pause(group, until)`, for breaker and `Retry-After`;
 - DLQ: keep the dropped item with the last error, list and reprocess;
-- handler duration and per-group numbers in `stats()`;
+- per-group numbers in `stats()`;
 - cluster-mode client (ioredis `Cluster`);
 - Valkey outage tests (the process that dies with an item in flight,
   shutdown with items in flight, the worker that loses the lease and the silent
