@@ -1,0 +1,225 @@
+import { diag } from "@opentelemetry/api";
+import type {
+  Attributes,
+  BatchObservableResult,
+  Meter,
+  Observable,
+  ObservableGauge,
+} from "@opentelemetry/api";
+import type { GroupedCounters, GroupedQueue, GroupedQueueStats, GroupWaiting } from "./queue.js";
+import type { GroupedWorkerHooks } from "./worker.js";
+
+/** Where a failed collection is reported; a `GroupedLogger` (a `pino`) fits. Default: OTel's `diag`. */
+export interface OtelLogger {
+  warn(fields: { err: unknown }, message: string): void;
+}
+
+export interface InstrumentQueueOptions {
+  meter: Meter;
+  /** How many of the groups waiting longest get a `fairqueue.group.turn_wait` series (default 10, 0 = none). */
+  groupsWaiting?: number;
+  log?: OtelLogger;
+}
+
+export interface QueueInstrumentation {
+  /** Stops reading the queue on collection; the instruments stay registered but report nothing. */
+  stop(): void;
+}
+
+export interface WorkerMetricsOptions {
+  meter: Meter;
+  /**
+   * A bounded label for an item's group (a tier, a region, an allowlisted tenant), recorded as
+   * `group_label`; `undefined` leaves the label out. Never return the raw group of an open set.
+   */
+  groupLabel?: (group: string) => string | undefined;
+  /** The worker's `concurrency`; without it `fairqueue.worker.slots` reports only `busy`. */
+  concurrency?: number;
+}
+
+/** Bounds in seconds, from a fast handler (5 ms) to a backlog of minutes. */
+const SECONDS_BUCKETS = [
+  0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600,
+];
+
+const OUTCOMES = [
+  "done",
+  "dropped",
+  "retried",
+  "deferred",
+  "reaped",
+  "stale",
+] as const satisfies ReadonlyArray<keyof GroupedCounters>;
+
+const diagLogger: OtelLogger = {
+  warn: (fields, message) => diag.warn(message, fields.err),
+};
+
+/**
+ * Exports the queue-wide numbers of `stats()` and the groups waiting longest. Run it in exactly one
+ * process per queue: every process reads the same values from Valkey, so a second one double-counts.
+ */
+export function instrumentQueue(
+  queue: GroupedQueue,
+  opts: InstrumentQueueOptions,
+): QueueInstrumentation {
+  const { meter } = opts;
+  const log = opts.log ?? diagLogger;
+  const topN = Math.max(0, Math.floor(opts.groupsWaiting ?? 10));
+  const queueName = queue.options.name;
+
+  const items = meter.createObservableGauge("fairqueue.queue.items", {
+    description: "Items in the queue, by state: awaiting (ready), deferred, inflight.",
+    unit: "{item}",
+  });
+  const groups = meter.createObservableGauge("fairqueue.queue.groups", {
+    description: "Groups with work in the queue.",
+    unit: "{group}",
+  });
+  const oldestWait = meter.createObservableGauge("fairqueue.queue.oldest_wait", {
+    description: "How long the oldest ready item has waited: the queue's lag.",
+    unit: "s",
+  });
+  const settled = meter.createObservableCounter("fairqueue.queue.items.settled", {
+    description: "Items settled since the queue was created, by outcome.",
+    unit: "{item}",
+  });
+  const turnWait = meter.createObservableGauge("fairqueue.group.turn_wait", {
+    description:
+      "The groups waiting longest for their turn: for a worker (ready) or for a token (rate-limited).",
+    unit: "s",
+  });
+
+  const observables: Array<Observable> = [items, groups, oldestWait, settled, turnWait];
+
+  function observeStats(result: BatchObservableResult, stats: GroupedQueueStats): void {
+    const base = { queue: queueName };
+    result.observe(items, stats.awaiting, { ...base, state: "awaiting" });
+    result.observe(items, stats.deferred, { ...base, state: "deferred" });
+    result.observe(items, stats.inflight, { ...base, state: "inflight" });
+    result.observe(groups, stats.groups, base);
+    result.observe(oldestWait, stats.oldestAwaitingMs / 1000, base);
+    for (const outcome of OUTCOMES) {
+      result.observe(settled, stats.counters[outcome], { ...base, outcome });
+    }
+  }
+
+  let lastTop = new Map<string, Attributes>();
+
+  // A cumulative SDK keeps exporting a series it stopped seeing, so a group that left the top N reports 0, not its last wait.
+  function observeWaiting(result: BatchObservableResult, waiting: Array<GroupWaiting>): void {
+    const top = new Map<string, Attributes>();
+    for (const { group, waitingMs, state } of waiting) {
+      const attributes = { queue: queueName, group, state };
+      top.set(`${state}:${group}`, attributes);
+      result.observe(turnWait, waitingMs / 1000, attributes);
+    }
+    for (const [key, attributes] of lastTop) {
+      if (!top.has(key)) {
+        result.observe(turnWait, 0, attributes);
+      }
+    }
+    lastTop = top;
+  }
+
+  // One read of each per collection, shared by every instrument; a failure is logged, never thrown into the SDK.
+  const collect = async (result: BatchObservableResult): Promise<void> => {
+    const [stats, waiting] = await Promise.allSettled([
+      queue.stats(),
+      topN > 0 ? queue.groupsWaiting(topN) : Promise.resolve([]),
+    ]);
+    if (stats.status === "fulfilled") {
+      observeStats(result, stats.value);
+    } else {
+      log.warn({ err: stats.reason }, "fairqueue metrics: stats() failed");
+    }
+    if (waiting.status === "fulfilled") {
+      observeWaiting(result, waiting.value);
+    } else {
+      log.warn({ err: waiting.reason }, "fairqueue metrics: groupsWaiting() failed");
+    }
+  };
+
+  meter.addBatchObservableCallback(collect, observables);
+  return {
+    stop: () => meter.removeBatchObservableCallback(collect, observables),
+  };
+}
+
+interface SlotSource {
+  queue: string;
+  concurrency: number | undefined;
+  busy: number;
+}
+
+// One slots gauge per meter, summing every worker of a queue: two gauges with the same attributes would overwrite each other.
+const slotSources = new WeakMap<Meter, Array<SlotSource>>();
+
+function registerSlots(meter: Meter, source: SlotSource): void {
+  const existing = slotSources.get(meter);
+  if (existing) {
+    existing.push(source);
+    return;
+  }
+  const sources = [source];
+  slotSources.set(meter, sources);
+  const slots: ObservableGauge = meter.createObservableGauge("fairqueue.worker.slots", {
+    description: "This process's worker slots for a queue: busy running a handler, or free.",
+    unit: "{slot}",
+  });
+  slots.addCallback((result) => {
+    const totals = new Map<string, { busy: number; free: number | undefined }>();
+    for (const { queue, concurrency, busy } of sources) {
+      const total = totals.get(queue) ?? { busy: 0, free: 0 };
+      total.busy += busy;
+      total.free =
+        concurrency === undefined || total.free === undefined
+          ? undefined
+          : total.free + Math.max(0, concurrency - busy);
+      totals.set(queue, total);
+    }
+    for (const [queue, { busy, free }] of totals) {
+      result.observe(busy, { queue, state: "busy" });
+      if (free !== undefined) {
+        result.observe(free, { queue, state: "free" });
+      }
+    }
+  });
+}
+
+/**
+ * Hooks for every worker: the wait and run time of each item, and the worker's busy and free
+ * slots. Combine them with your own through `combineHooks`.
+ */
+export function workerMetrics(queue: GroupedQueue, opts: WorkerMetricsOptions): GroupedWorkerHooks {
+  const { meter, groupLabel } = opts;
+  const queueName = queue.options.name;
+  const wait = meter.createHistogram("fairqueue.item.wait", {
+    description: "How long an item waited ready before a worker claimed it, on Valkey's clock.",
+    unit: "s",
+    advice: { explicitBucketBoundaries: SECONDS_BUCKETS },
+  });
+  const duration = meter.createHistogram("fairqueue.item.duration", {
+    description: "How long the handler ran, by outcome.",
+    unit: "s",
+    advice: { explicitBucketBoundaries: SECONDS_BUCKETS },
+  });
+  const source: SlotSource = { queue: queueName, concurrency: opts.concurrency, busy: 0 };
+  registerSlots(meter, source);
+
+  function attributes(group: string): Attributes {
+    const label = groupLabel?.(group);
+    return label === undefined ? { queue: queueName } : { queue: queueName, group_label: label };
+  }
+
+  return {
+    onStart: ({ item, waitMs }) => {
+      source.busy += 1;
+      wait.record(waitMs / 1000, attributes(item.group));
+    },
+    onSettled: ({ item, outcome, runMs }) => {
+      source.busy -= 1;
+      duration.record(runMs / 1000, { ...attributes(item.group), outcome });
+    },
+  };
+}

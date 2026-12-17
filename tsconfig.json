@@ -12,7 +12,10 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "types": ["node"],
-    "paths": { "@jacksonserafim/fairqueue": ["./src/index.ts"] }
+    "paths": {
+      "@jacksonserafim/fairqueue": ["./src/index.ts"],
+      "@jacksonserafim/fairqueue/otel": ["./src/otel.ts"]
+    }
   },
   "include": ["src/**/*", "tests/**/*", "examples/**/*", "bench/**/*", "tools/**/*"],
   "exclude": ["node_modules", "dist"]
