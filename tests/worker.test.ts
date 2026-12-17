@@ -1,0 +1,340 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { Redis } from "ioredis";
+import {
+  defineGroupedCommands,
+  loadGroupedScripts,
+  GroupedDefer,
+  GroupedQueue,
+  startGroupedWorker,
+} from "../src/index.js";
+import type {
+  GroupedItem,
+  GroupedLogFields,
+  GroupedLogger,
+  GroupedWorkerOptions,
+} from "../src/index.js";
+import { startTestRedis } from "./redis-container.js";
+
+let stop: () => Promise<void>;
+let url: string;
+let redis: ReturnType<typeof defineGroupedCommands>;
+const cleanups: Array<() => Promise<void>> = [];
+
+beforeAll(async () => {
+  ({ url, stop } = await startTestRedis());
+  redis = defineGroupedCommands(new Redis(url));
+  await loadGroupedScripts(redis);
+}, 120_000);
+
+afterAll(async () => {
+  await redis.quit();
+  await stop();
+});
+
+beforeEach(async () => {
+  await redis.flushall();
+});
+
+afterEach(async () => {
+  await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
+  vi.restoreAllMocks();
+});
+
+function queue(opts: Partial<GroupedQueue["options"]> = {}): GroupedQueue {
+  return new GroupedQueue(redis, { name: "w", ordered: true, leaseMs: 5000, ...opts });
+}
+
+async function add(q: GroupedQueue, id: string, delayMs = 0) {
+  return q.add({ id, group: "g", sub: "s", payload: id, delayMs });
+}
+
+interface LogLine {
+  level: "warn" | "error";
+  message: string;
+  fields: GroupedLogFields;
+}
+
+function recordingLog(): GroupedLogger & { lines: Array<LogLine>; messages(): Array<string> } {
+  const lines: Array<LogLine> = [];
+  return {
+    lines,
+    warn: (fields, message) => lines.push({ level: "warn", message, fields }),
+    error: (fields, message) => lines.push({ level: "error", message, fields }),
+    messages: () => lines.map((l) => l.message),
+  };
+}
+
+function start(
+  q: GroupedQueue,
+  opts: Partial<GroupedWorkerOptions> & Pick<GroupedWorkerOptions, "handler">,
+) {
+  const log = recordingLog();
+  const blocking = new Redis(url, { maxRetriesPerRequest: null });
+  const worker = startGroupedWorker({
+    queue: q,
+    blocking,
+    concurrency: 1,
+    maxAttempts: 3,
+    backoffMs: () => 0,
+    log,
+    ...opts,
+  });
+  let stopped = false;
+  const stopWorker = async () => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    await worker.stop();
+    await blocking.quit();
+  };
+  cleanups.push(stopWorker);
+  return { worker, log, stop: stopWorker };
+}
+
+async function waitFor(check: () => void | Promise<void>, timeout = 3000): Promise<void> {
+  await vi.waitFor(check, { timeout, interval: 10 });
+}
+
+// The thief's long lease keeps the worker's own reaper from handing the item back.
+async function steal(q: GroupedQueue): Promise<GroupedItem> {
+  await sleep(q.options.leaseMs + 30);
+  expect(await q.reap()).toBe(1);
+  const [stolen] = await queue({ leaseMs: 60_000 }).claim(1);
+  expect(stolen?.id).toBe("x");
+  return stolen;
+}
+
+describe("worker retry and drop", () => {
+  it("retries a thrown error after backoffMs, counting the attempt", async () => {
+    const q = queue();
+    await add(q, "x");
+    const backoffMs = vi.fn(() => 0);
+    const attempts: Array<number> = [];
+    const { log } = start(q, {
+      backoffMs,
+      handler: async (item) => {
+        attempts.push(item.attempts);
+        if (item.attempts === 0) {
+          throw new Error("boom");
+        }
+      },
+    });
+    await waitFor(async () => expect(await q.has("x")).toBe(false));
+    expect(attempts).toEqual([0, 1]);
+    expect(backoffMs).toHaveBeenCalledExactlyOnceWith(1);
+    expect(log.lines).toContainEqual({
+      level: "warn",
+      message: "grouped item will retry",
+      fields: expect.objectContaining({ itemId: "x", attempts: 1 }),
+    });
+    expect((await q.stats()).counters).toMatchObject({ retried: 1, done: 1, dropped: 0 });
+  });
+
+  it("drops a terminal error on the first failure", async () => {
+    const invalidRecipient = new Error("no such number");
+    const q = queue();
+    await add(q, "x");
+    let runs = 0;
+    const { log } = start(q, {
+      isTerminal: (err) => err === invalidRecipient,
+      handler: async () => {
+        runs += 1;
+        throw invalidRecipient;
+      },
+    });
+    await waitFor(async () => expect(await q.has("x")).toBe(false));
+    expect(runs).toBe(1);
+    expect(log.messages()).toEqual(["grouped item dropped"]);
+    expect((await q.stats()).counters).toMatchObject({ retried: 0, dropped: 1 });
+  });
+
+  it("drops the item once maxAttempts is spent", async () => {
+    const q = queue();
+    await add(q, "x");
+    const attempts: Array<number> = [];
+    const { log } = start(q, {
+      maxAttempts: 2,
+      handler: async (item) => {
+        attempts.push(item.attempts);
+        throw new Error("boom");
+      },
+    });
+    await waitFor(async () => expect(await q.has("x")).toBe(false));
+    expect(attempts).toEqual([0, 1]);
+    expect(log.messages()).toEqual(["grouped item will retry", "grouped item dropped"]);
+    expect((await q.stats()).counters).toMatchObject({ retried: 1, dropped: 1 });
+  });
+
+  it("drops a defer that counts its attempt once maxAttempts is spent", async () => {
+    const q = queue();
+    await add(q, "x");
+    const attempts: Array<number> = [];
+    const { log } = start(q, {
+      maxAttempts: 2,
+      handler: async (item) => {
+        attempts.push(item.attempts);
+        throw new GroupedDefer(0, { countAttempt: true });
+      },
+    });
+    await waitFor(async () => expect(await q.has("x")).toBe(false));
+    expect(attempts).toEqual([0, 1]);
+    expect(log.messages()).toEqual(["grouped item dropped"]);
+    expect((await q.stats()).counters).toMatchObject({ retried: 1, dropped: 1 });
+  });
+});
+
+describe("worker that loses its lease mid-flight", () => {
+  it("does not ack an item another worker owns", async () => {
+    const q = queue({ leaseMs: 50 });
+    await add(q, "x");
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { worker, log } = start(q, { handler: () => gate });
+    await waitFor(() => expect(worker.active).toBe(1));
+    const stolen = await steal(q);
+
+    await waitFor(() =>
+      expect(log.lines).toContainEqual({
+        level: "warn",
+        message: "grouped lease lost",
+        fields: { err: null, itemId: "x" },
+      }),
+    );
+    release();
+    await waitFor(() =>
+      expect(log.messages()).toContain("grouped lease lost; another worker owns the item"),
+    );
+    expect(await q.ack(stolen.id, stolen.token)).toBe(true);
+    expect((await q.stats()).counters).toMatchObject({ done: 1, reaped: 1 });
+  });
+
+  it("does not ack an item another worker owns while stopping", async () => {
+    const q = queue({ leaseMs: 50 });
+    await add(q, "x");
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { worker, log, stop: stopWorker } = start(q, { handler: () => gate });
+    await waitFor(() => expect(worker.active).toBe(1));
+    const stopped = stopWorker();
+    const stolen = await steal(q);
+    release();
+    await stopped;
+    expect(log.messages()).toContain("grouped lease lost; another worker owns the item");
+    expect(await q.ack(stolen.id, stolen.token)).toBe(true);
+  });
+
+  it.each([
+    ["retry", new Error("boom"), "grouped lease lost before retry"],
+    ["defer", new GroupedDefer(0), "grouped lease lost before defer"],
+  ])("leaves the item to its new owner on %s", async (_, thrown, message) => {
+    const q = queue({ leaseMs: 50 });
+    await add(q, "x");
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { worker, log } = start(q, {
+      handler: async () => {
+        await gate;
+        throw thrown;
+      },
+    });
+    await waitFor(() => expect(worker.active).toBe(1));
+    const stolen = await steal(q);
+    release();
+    await waitFor(() => expect(log.messages()).toContain(message));
+    expect(await q.ack(stolen.id, stolen.token)).toBe(true);
+    expect((await q.stats()).counters).toMatchObject({ retried: 0, deferred: 0, done: 1 });
+  });
+});
+
+describe("worker reaper", () => {
+  it("returns the item of a dead worker on its own timer", async () => {
+    const q = queue({ leaseMs: 200 });
+    await add(q, "x");
+    expect(await q.claim(1)).toHaveLength(1);
+    const attempts: Array<number> = [];
+    start(q, {
+      idleWaitSeconds: 0.2,
+      handler: async (item) => {
+        attempts.push(item.attempts);
+      },
+    });
+    await waitFor(() => expect(attempts).toEqual([1]));
+    expect((await q.stats()).counters).toMatchObject({ reaped: 1, done: 1 });
+  });
+});
+
+describe("worker under Valkey errors", () => {
+  it("backs off after a failed claim and keeps going", async () => {
+    const q = queue();
+    await add(q, "x");
+    vi.spyOn(q, "poll").mockRejectedValueOnce(new Error("connection lost"));
+    let done = false;
+    const { log } = start(q, {
+      handler: async () => {
+        done = true;
+      },
+    });
+    await waitFor(() => expect(done).toBe(true));
+    expect(log.messages()).toEqual(["grouped queue claim failed"]);
+  });
+
+  it("logs a failed lease renewal and keeps the item running", async () => {
+    const q = queue({ leaseMs: 3000 });
+    await add(q, "x");
+    vi.spyOn(q, "extend").mockRejectedValue(new Error("connection lost"));
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { log } = start(q, { handler: () => gate });
+    await waitFor(() => expect(log.messages()).toContain("grouped lease renewal failed"));
+    release();
+    await waitFor(async () => expect(await q.has("x")).toBe(false));
+  });
+
+  it("logs a failed reap and keeps going", async () => {
+    const q = queue({ leaseMs: 200 });
+    vi.spyOn(q, "reap").mockRejectedValueOnce(new Error("connection lost"));
+    const { log } = start(q, { handler: async () => {} });
+    await waitFor(() => expect(log.messages()).toContain("grouped queue reap failed"));
+  });
+
+  it("falls back to the server timeout when CLIENT UNBLOCK is refused", async () => {
+    const q = queue({ ordered: false });
+    vi.spyOn(q, "unblock").mockRejectedValue(new Error("ERR unknown command 'CLIENT|UNBLOCK'"));
+    const started: Array<number> = [];
+    const { log } = start(q, {
+      idleWaitSeconds: 0.3,
+      handler: async () => {
+        started.push(Date.now());
+      },
+    });
+    await waitFor(() =>
+      expect(log.messages()).toEqual([
+        "CLIENT UNBLOCK refused; idle waits fall back to the server timeout",
+      ]),
+    );
+    const due = Date.now() + 150;
+    await add(q, "later", 150);
+    await waitFor(() => expect(started).toHaveLength(1));
+    const late = started[0] - due;
+    expect(late).toBeGreaterThanOrEqual(-5);
+    expect(late).toBeLessThan(400);
+  });
+
+  it("keeps the item when its bookkeeping fails, for the reap to return", async () => {
+    const q = queue({ leaseMs: 200 });
+    await add(q, "x");
+    vi.spyOn(q, "ackAndPoll").mockRejectedValueOnce(new Error("connection lost"));
+    const attempts: Array<number> = [];
+    const { log } = start(q, {
+      idleWaitSeconds: 0.2,
+      handler: async (item) => {
+        attempts.push(item.attempts);
+      },
+    });
+    await waitFor(async () => expect(await q.has("x")).toBe(false));
+    expect(attempts).toEqual([0, 1]);
+    expect(log.lines).toContainEqual({
+      level: "error",
+      message: "grouped item bookkeeping failed",
+      fields: expect.objectContaining({ itemId: "x" }),
+    });
+  });
+});

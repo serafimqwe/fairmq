@@ -83,7 +83,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # The tests start the server through Testcontainers; the runner already has Docker.
-      - run: pnpm test
+      - run: pnpm test:coverage
         env:
           TEST_REDIS_IMAGE: ${{ matrix.server }}
 
