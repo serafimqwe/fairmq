@@ -1,4 +1,4 @@
-import type { Redis } from "ioredis";
+import type { Cluster, Redis } from "ioredis";
 import { deadCapsOf, describeError, PURGE_BATCH, toDroppedItems } from "./dead-letter.js";
 import type {
   GroupedDeadLetterOptions,
@@ -13,6 +13,7 @@ import type {
   GroupedItemState,
   GroupedListOptions,
 } from "./inspect.js";
+import { isCluster, nodeByKey, nodeServing } from "./cluster.js";
 
 /**
  * A grouped queue: group › subgroup › item. `claim` serves the group waiting longest, only
@@ -127,7 +128,8 @@ export type GroupWaitingState = "ready" | "rate-limited" | "paused";
 
 type ScriptList = Array<string | number>;
 
-export interface GroupedRedis extends Redis {
+/** The queue's scripts, as `defineGroupedCommands` registers them on a client. */
+export interface GroupedCommands {
   gqAdd(prefix: string, ...args: Array<string>): Promise<number>;
   gqAddMany(prefix: string, ...args: Array<string>): Promise<Array<number>>;
   gqClaim(prefix: string, ...args: Array<string>): Promise<ScriptList>;
@@ -150,6 +152,11 @@ export interface GroupedRedis extends Redis {
   gqResumeAll(prefix: string): Promise<number>;
 }
 
+export interface GroupedRedis extends Redis, GroupedCommands {}
+
+/** A cluster client with the scripts: each queue's keys share one hash tag, so one slot. */
+export interface GroupedCluster extends Cluster, GroupedCommands {}
+
 type ScriptName = keyof typeof SCRIPTS;
 
 type ArgsOf<N extends ScriptName> = Record<(typeof SCRIPTS)[N]["args"][number], string | number>;
@@ -167,18 +174,38 @@ function scriptArgv<N extends ScriptName>(
 const ADD_MANY_CHUNK = 500;
 
 /** The scripts registered on a client; one client serves every queue. */
-export function defineGroupedCommands(client: Redis): GroupedRedis {
+export function defineGroupedCommands(client: Redis): GroupedRedis;
+export function defineGroupedCommands(client: Cluster): GroupedCluster;
+export function defineGroupedCommands(client: Redis | Cluster): GroupedRedis | GroupedCluster;
+export function defineGroupedCommands(client: Redis | Cluster): GroupedRedis | GroupedCluster {
   for (const script of Object.values(SCRIPTS)) {
     client.defineCommand(script.command, { numberOfKeys: 1, lua: script.lua });
   }
-  // SAFETY: ioredis cannot type defineCommand; `GroupedRedis` names the same commands (tested).
+  // SAFETY: ioredis cannot type defineCommand; `GroupedCommands` names the same commands (tested).
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY above
-  return client as GroupedRedis;
+  return client as GroupedRedis | GroupedCluster;
 }
 
-/** Optional `SCRIPT LOAD` of every script, so a script the server rejects fails at startup, not on the first item. */
-export async function loadGroupedScripts(client: Redis): Promise<void> {
-  await Promise.all(Object.values(SCRIPTS).map((script) => client.script("LOAD", script.lua)));
+/**
+ * Optional `SCRIPT LOAD` of every script, so a script the server rejects fails at startup, not on
+ * the first item. On a `Cluster`, on every master; a node that lacks one later still runs it.
+ */
+export async function loadGroupedScripts(client: Redis | Cluster): Promise<void> {
+  const nodes = await scriptNodes(client);
+  await Promise.all(
+    nodes.flatMap((node) =>
+      Object.values(SCRIPTS).map((script) => node.script("LOAD", script.lua)),
+    ),
+  );
+}
+
+async function scriptNodes(client: Redis | Cluster): Promise<Array<Redis>> {
+  if (!isCluster(client)) {
+    return [client];
+  }
+  // A cluster knows its masters only once ready; the ping waits for that.
+  await client.ping();
+  return client.nodes("master");
 }
 
 export class GroupedQueue {
@@ -187,7 +214,7 @@ export class GroupedQueue {
   private readonly deadCaps: { deadMax: number; deadMaxAgeMs: number };
 
   constructor(
-    private readonly redis: GroupedRedis,
+    private readonly redis: GroupedRedis | GroupedCluster,
     readonly options: GroupedQueueOptions,
   ) {
     this.prefix = `gq:{${options.name}}:`;
@@ -336,9 +363,20 @@ export class GroupedQueue {
     );
   }
 
-  /** Interrupts another connection's blocking wait (the `CLIENT UNBLOCK`). */
-  async unblock(clientId: number): Promise<boolean> {
-    return (await this.redis.client("UNBLOCK", clientId, "TIMEOUT")) === 1;
+  /**
+   * Interrupts another connection's blocking wait (the `CLIENT UNBLOCK`). On a `Cluster`, client
+   * ids are per node: `node` (`host:port`) names it, else the master serving this queue.
+   */
+  async unblock(clientId: number, node?: string): Promise<boolean> {
+    const target = isCluster(this.redis)
+      ? node === undefined
+        ? nodeServing(this.redis, this.wakeKey)
+        : nodeByKey(this.redis, node)
+      : this.redis;
+    if (target === undefined) {
+      return false;
+    }
+    return (await target.client("UNBLOCK", clientId, "TIMEOUT")) === 1;
   }
 
   private dropArgs(drop: GroupedDropInfo | undefined) {

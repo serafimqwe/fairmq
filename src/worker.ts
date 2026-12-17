@@ -1,8 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import type { Redis } from "ioredis";
+import type { Cluster, Redis } from "ioredis";
 import type { GroupedDropInfo } from "./dead-letter.js";
+import { isCluster, nodeKey, nodeServing } from "./cluster.js";
 import type { GroupedItem, GroupedOutcome, GroupedPoll, GroupedQueue } from "./queue.js";
 
 /** What the worker puts in a log line. */
@@ -87,8 +88,11 @@ export function combineHooks(...sets: Array<GroupedWorkerHooks>): Required<Group
  */
 export interface GroupedWorkerOptions extends GroupedWorkerHooks {
   queue: GroupedQueue;
-  /** A dedicated connection with `maxRetriesPerRequest: null`: `BZPOPMIN` holds all of it. */
-  blocking: Redis;
+  /**
+   * A dedicated connection with `maxRetriesPerRequest: null`: `BZPOPMIN` holds all of it. A
+   * dedicated `Cluster` works too: the worker waits on its link to the queue's node.
+   */
+  blocking: Redis | Cluster;
   concurrency: number;
   maxAttempts: number;
   backoffMs: (attempts: number) => number;
@@ -137,6 +141,8 @@ export interface GroupedWorker {
   readonly active: number;
 }
 
+const CLUSTER_RETRY_MS = 100;
+
 export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   const { queue, log, blocking } = opts;
   let running = true;
@@ -152,19 +158,42 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   let canUnblock = true;
   let waiting = false;
   let latestWaitId = 0;
+  // On a cluster, the link to the node serving the queue's slot; it changes on a failover.
+  let node: Redis | null = null;
   const refreshId = () => {
-    blocking
+    const target = node ?? blocking;
+    target
       .client("ID")
       .then((id) => {
-        blockingId = id;
+        if ((node ?? blocking) === target) {
+          blockingId = id;
+        }
       })
       .catch(() => {
         blockingId = null;
       });
   };
-  blocking.on("ready", refreshId);
-  if (blocking.status === "ready") {
-    refreshId();
+  const cluster = isCluster(blocking) ? blocking : null;
+  if (cluster === null) {
+    blocking.on("ready", refreshId);
+    if (blocking.status === "ready") {
+      refreshId();
+    }
+  }
+
+  function waitConnection(): Redis | Cluster | undefined {
+    if (cluster === null) {
+      return blocking;
+    }
+    const serving = nodeServing(cluster, queue.wakeKey);
+    if (serving !== node) {
+      node = serving ?? null;
+      blockingId = null;
+      if (node !== null) {
+        refreshId();
+      }
+    }
+    return serving;
   }
 
   // `CLIENT UNBLOCK` can land before the `BZPOPMIN` it targets and return 0, so retry while the wait stands.
@@ -173,13 +202,17 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       return;
     }
     queue
-      .unblock(blockingId)
+      .unblock(blockingId, node === null ? undefined : nodeKey(node))
       .then((done) => {
         if (!done && tries < 100) {
           setTimeout(() => interrupt(waitId, tries + 1), 2);
         }
       })
       .catch((error: unknown) => {
+        // Only the server's refusal is for good; a link dropped in a failover is not.
+        if (!(error instanceof Error && /^(ERR|NOPERM) /.test(error.message))) {
+          return;
+        }
         canUnblock = false;
         log.warn(
           { err: error },
@@ -385,11 +418,25 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     if (ms <= 0 || !running) {
       return;
     }
+    const connection = waitConnection();
+    if (connection === undefined) {
+      // The slot map names a node that is gone; nothing else would make an idle client refresh it.
+      forgetNode();
+      await sleep(Math.min(ms, CLUSTER_RETRY_MS));
+      return;
+    }
     const precise = canUnblock && blockingId !== null;
     const fallbackTimeoutSeconds = precise ? ms / 1000 + 1 : Math.max(ms / 1000, 0.01);
     waiting = true;
     const waitId = ++latestWaitId;
-    const pop = blocking.bzpopmin(queue.wakeKey, fallbackTimeoutSeconds).catch(() => null);
+    const pop = connection.bzpopmin(queue.wakeKey, fallbackTimeoutSeconds).catch(async () => {
+      // A node that died or lost the slot (MOVED, UNBLOCKED): learn the new owner, then retry.
+      if (cluster !== null) {
+        forgetNode();
+        await sleep(Math.min(ms, CLUSTER_RETRY_MS));
+      }
+      return null;
+    });
     const timer = precise ? setTimeout(() => interrupt(waitId), ms) : undefined;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const stuck = new Promise<"stuck">((resolve) => {
@@ -406,9 +453,21 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     }
   }
 
+  function forgetNode(): void {
+    node = null;
+    blockingId = null;
+    cluster?.refreshSlotsCache();
+  }
+
   function reconnectBlocking(): void {
     log.warn({ err: null }, "grouped blocking connection stuck; reconnecting");
     blockingId = null;
+    if (cluster !== null) {
+      // The node link has no retry of its own: closed, it leaves the pool and a slot refresh opens a new one.
+      node?.disconnect();
+      forgetNode();
+      return;
+    }
     // Valkey is down and ioredis is already retrying; a `disconnect()` now would stop it for good.
     if (blocking.status === "reconnecting") {
       return;
