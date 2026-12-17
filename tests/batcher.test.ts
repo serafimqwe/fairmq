@@ -1,9 +1,10 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { createMicroBatcher } from "../src/index.js";
 
 describe("micro-batcher", () => {
   it("gathers what arrives within the window into one batch and resolves each with its own result", async () => {
-    const batches: number[][] = [];
+    const batches: Array<Array<number>> = [];
     const batcher = createMicroBatcher<number, number>({
       maxSize: 10,
       windowMs: 20,
@@ -18,7 +19,7 @@ describe("micro-batcher", () => {
   });
 
   it("flushes without waiting for the window when full, one batch at a time", async () => {
-    const batches: number[][] = [];
+    const batches: Array<Array<number>> = [];
     let inFlight = 0;
     let maxInFlight = 0;
     const batcher = createMicroBatcher<number, number>({
@@ -28,7 +29,7 @@ describe("micro-batcher", () => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
         batches.push(items);
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        await sleep(5);
         inFlight -= 1;
         return items;
       },
@@ -49,7 +50,9 @@ describe("micro-batcher", () => {
       windowMs: 5,
       flush: async (items) => {
         calls += 1;
-        if (calls === 1) throw new Error("db down");
+        if (calls === 1) {
+          throw new Error("db down");
+        }
         return items;
       },
     });

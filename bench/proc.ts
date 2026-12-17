@@ -3,14 +3,15 @@
  * `startGroupedWorker` and sends the orchestrator, in batches, what each
  * item went through: subgroup, sequence, start, end and when it was due.
  */
+import { setTimeout as sleep } from "node:timers/promises";
 import { Redis } from "ioredis";
 import {
   defineGroupedCommands,
   loadGroupedScripts,
   GroupedQueue,
   startGroupedWorker,
-  type GroupedQueueOptions,
 } from "../src/index.js";
+import type { GroupedQueueOptions } from "../src/index.js";
 
 export interface ProcConfig {
   url: string;
@@ -41,13 +42,19 @@ const options: GroupedQueueOptions = {
   ordered: config.ordered,
   leaseMs: config.leaseMs,
 };
-if (config.ratePerSecond !== undefined) options.ratePerSecond = config.ratePerSecond;
-if (config.burst !== undefined) options.burst = config.burst;
+if (config.ratePerSecond !== undefined) {
+  options.ratePerSecond = config.ratePerSecond;
+}
+if (config.burst !== undefined) {
+  options.burst = config.burst;
+}
 const queue = new GroupedQueue(redis, options);
 
-let records: ItemRecord[] = [];
+let records: Array<ItemRecord> = [];
 const flush = setInterval(() => {
-  if (records.length === 0) return;
+  if (records.length === 0) {
+    return;
+  }
   process.send?.(records);
   records = [];
 }, 100);
@@ -67,17 +74,23 @@ const worker = startGroupedWorker({
     const start = Date.now();
     // SAFETY: the orchestrator writes an `ItemPayload` into every item.
     const payload = JSON.parse(item.payload) as ItemPayload;
-    if (config.workMs > 0) await new Promise((r) => setTimeout(r, config.workMs));
+    if (config.workMs > 0) {
+      await sleep(config.workMs);
+    }
     records.push([item.sub, item.group, payload.q, start, Date.now(), payload.d]);
   },
 });
 
-process.on("message", async () => {
+process.on("message", () => void shutdown());
+
+async function shutdown(): Promise<void> {
   await worker.stop();
   clearInterval(flush);
-  if (records.length > 0) process.send?.(records);
+  if (records.length > 0) {
+    process.send?.(records);
+  }
   blocking.disconnect();
   redis.disconnect();
   process.exit(0);
-});
+}
 process.send?.("ready");

@@ -18,5 +18,9 @@ end
 if ARG.payload ~= '' then redis.call('HSET', key, 'p', ARG.payload) end
 local now = nowMs()
 local inc = ARG.countAttempt == '1'
-if inc then count('retried') else count('deferred') end
+if inc then
+  count('retried')
+else
+  count('deferred')
+end
 return retry(id, ARG.ordered, now + tonumber(ARG.delayMs), inc, now)

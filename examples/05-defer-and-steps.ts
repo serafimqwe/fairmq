@@ -15,7 +15,7 @@ import { GroupedDefer, GroupedQueue, startGroupedWorker } from "../src/index.js"
 import { blocking, commands, drained, log, reset } from "./shared.js";
 
 interface Sequence {
-  bubbles: string[];
+  bubbles: Array<string>;
   next: number;
 }
 
@@ -23,7 +23,10 @@ const redis = commands();
 await reset(redis, "sequence");
 const queue = new GroupedQueue(redis, { name: "sequence", ordered: true, leaseMs: 30_000 });
 
-const sequence: Sequence = { bubbles: ["Hi!", "Your order has shipped.", "It arrives tomorrow."], next: 0 };
+const sequence: Sequence = {
+  bubbles: ["Hi!", "Your order has shipped.", "It arrives tomorrow."],
+  next: 0,
+};
 await queue.add({
   id: "seq-1",
   group: "phone-a",

@@ -1,4 +1,5 @@
-import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
+import { GenericContainer, Wait } from "testcontainers";
+import type { StartedTestContainer } from "testcontainers";
 
 /**
  * A throwaway Valkey per test file. Same image and same policy as the dev

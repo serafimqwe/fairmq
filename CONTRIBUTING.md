@@ -25,17 +25,29 @@ docker run -d --rm -p 6379:6379 valkey/valkey:8-alpine
 pnpm example examples/01-fair-groups.ts
 ```
 
+### Lint and format
+
+```bash
+pnpm format   # oxfmt for TS, JSON and Markdown; StyLua for src/lua/
+pnpm lint     # oxlint (type-aware) and selene for the Lua scripts
+```
+
+oxlint uses [Cloudflare's shared preset](https://github.com/cloudflare/oxlint-config)
+plus a few rules of our own in `oxlint.config.ts`. selene has no npm package:
+install it with `brew install selene` or `cargo install selene`. It lints
+the assembled scripts, so it sees what Valkey runs.
+
 ## Where things live
 
-| Path | What |
-|---|---|
-| `src/` | The library: `queue.ts` (client), `worker.ts` (worker loop), `budget.ts`, `batcher.ts` |
-| `src/lua/` | One Lua script per queue operation; shared functions in `src/lua/lib/` |
-| `src/generated/` | Built from `src/lua/` by `pnpm lua`; never edit by hand |
-| `tests/` | Tests against a real Valkey |
-| `examples/` | Runnable examples, each one demonstrating a single behavior |
-| `bench/` | The load benchmark (`pnpm bench`) |
-| `docs/` | The guides and the documentation site |
+| Path             | What                                                                                   |
+| ---------------- | -------------------------------------------------------------------------------------- |
+| `src/`           | The library: `queue.ts` (client), `worker.ts` (worker loop), `budget.ts`, `batcher.ts` |
+| `src/lua/`       | One Lua script per queue operation; shared functions in `src/lua/lib/`                 |
+| `src/generated/` | Built from `src/lua/` by `pnpm lua`; never edit by hand                                |
+| `tests/`         | Tests against a real Valkey                                                            |
+| `examples/`      | Runnable examples, each one demonstrating a single behavior                            |
+| `bench/`         | The load benchmark (`pnpm bench`)                                                      |
+| `docs/`          | The guides and the documentation site                                                  |
 
 ### Changing a Lua script
 
@@ -60,8 +72,8 @@ drained first, and the release notes must say it.
   makes the code faster or a fix or feature simpler, sent as its own pull
   request.
 - Many small commits are fine: pull requests are squash-merged.
-- `pnpm typecheck`, `pnpm build` and `pnpm test` must pass. CI runs the
-  same checks.
+- `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm build` and
+  `pnpm test` must pass. CI runs the same checks.
 
 ### Commit messages and PR titles
 

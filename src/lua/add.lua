@@ -13,7 +13,24 @@ local key = P .. 'item:' .. id
 if redis.call('EXISTS', key) == 1 then return 0 end
 local now = nowMs()
 local at = now + tonumber(ARG.delayMs)
-redis.call('HSET', key, 'p', ARG.payload, 'g', g, 's', s, 'att', 0, 'c', ARG.cost, 'nb', at, 'enq', now)
+redis.call(
+  'HSET',
+  key,
+  'p',
+  ARG.payload,
+  'g',
+  g,
+  's',
+  s,
+  'att',
+  0,
+  'c',
+  ARG.cost,
+  'nb',
+  at,
+  'enq',
+  now
+)
 redis.call('ZADD', P .. 'enq', at, id)
 local len = redis.call('RPUSH', subKey(g, s), id)
 if len == 1 then

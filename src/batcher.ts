@@ -21,9 +21,9 @@ interface Waiting<I, O> {
 export function createMicroBatcher<I, O>(opts: {
   maxSize: number;
   windowMs: number;
-  flush: (items: I[]) => Promise<O[]>;
+  flush: (items: Array<I>) => Promise<Array<O>>;
 }): MicroBatcher<I, O> {
-  let waiting: Waiting<I, O>[] = [];
+  let waiting: Array<Waiting<I, O>> = [];
   let timer: NodeJS.Timeout | null = null;
   let flushing = false;
 
@@ -32,26 +32,35 @@ export function createMicroBatcher<I, O>(opts: {
       clearTimeout(timer);
       timer = null;
     }
-    if (flushing || waiting.length === 0) return;
+    if (flushing || waiting.length === 0) {
+      return;
+    }
     flushing = true;
     const batch = waiting.slice(0, opts.maxSize);
     waiting = waiting.slice(opts.maxSize);
     try {
       const results = await opts.flush(batch.map((entry) => entry.item));
-      if (results.length !== batch.length)
+      if (results.length !== batch.length) {
         throw new Error(`Batch flush returned ${results.length} results for ${batch.length} items`);
-      batch.forEach((entry, index) => entry.resolve(results[index]!));
+      }
+      batch.forEach((entry, index) => entry.resolve(results[index]));
     } catch (error) {
       const failure = error instanceof Error ? error : new Error("Batch flush failed");
-      for (const entry of batch) entry.reject(failure);
+      for (const entry of batch) {
+        entry.reject(failure);
+      }
     } finally {
       flushing = false;
     }
-    if (waiting.length > 0) void run();
+    if (waiting.length > 0) {
+      void run();
+    }
   };
 
   const schedule = (): void => {
-    if (flushing) return;
+    if (flushing) {
+      return;
+    }
     if (waiting.length >= opts.maxSize) {
       void run();
       return;

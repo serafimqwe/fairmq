@@ -28,7 +28,8 @@
  *
  *   pnpm example examples/06-split-campaign-and-replies.ts
  */
-import { GroupedQueue, startGroupedWorker, type GroupedItem } from "../src/index.js";
+import { GroupedQueue, startGroupedWorker } from "../src/index.js";
+import type { GroupedItem } from "../src/index.js";
 import { blocking, commands, drained, log, reset, sleep } from "./shared.js";
 
 const PHONE = "phone-1";
@@ -51,28 +52,33 @@ function checkBudget(): void {
     `budget: ${CAMPAIGN_PER_MINUTE}/min (${CAMPAIGN_PER_MINUTE / 60}/s) + ${RESPONSE_PER_SECOND}/s = ${steady}/s; ` +
       `worst 1 s window with bursts: ${worstSecond}; budget ${BUDGET_PER_SECOND}, Meta ${META_LIMIT_PER_SECOND}`,
   );
-  if (steady > BUDGET_PER_SECOND) throw new Error("the sum of the rates exceeds the number's budget");
-  if (worstSecond > META_LIMIT_PER_SECOND)
+  if (steady > BUDGET_PER_SECOND) {
+    throw new Error("the sum of the rates exceeds the number's budget");
+  }
+  if (worstSecond > META_LIMIT_PER_SECOND) {
     throw new Error("rates + bursts exceed Meta's limit");
+  }
 }
 
 checkBudget();
 const redis = commands();
 
 interface Result {
-  replyLatencyMs: number[];
+  replyLatencyMs: Array<number>;
   campaignDuringReplies: number;
   outOfOrder: number;
-  sentAt: number[];
+  sentAt: Array<number>;
 }
 
 /** The most sends from the number in any 1 s window. */
-function maxPerSecond(sentAt: number[]): number {
-  const sorted = [...sentAt].sort((a, b) => a - b);
+function maxPerSecond(sentAt: Array<number>): number {
+  const sorted = sentAt.toSorted((a, b) => a - b);
   let max = 0;
   let start = 0;
   for (let end = 0; end < sorted.length; end++) {
-    while (sorted[end]! - sorted[start]! >= 1000) start += 1;
+    while (sorted[end] - sorted[start] >= 1000) {
+      start += 1;
+    }
     max = Math.max(max, end - start + 1);
   }
   return max;
@@ -126,15 +132,22 @@ function recorder(result: Result) {
     await sleep(20); // the fake Graph API
     const [kind, at, bubble] = item.payload.split("|");
     if (kind === "campaign") {
-      if (pendingReplies > 0 && pendingReplies < CONVERSATIONS * BUBBLES)
+      if (pendingReplies > 0 && pendingReplies < CONVERSATIONS * BUBBLES) {
         result.campaignDuringReplies += 1;
+      }
       return;
     }
     result.replyLatencyMs.push(Date.now() - Number(at));
-    if (Number(bubble) !== (lastBubble.get(item.sub) ?? -1) + 1) result.outOfOrder += 1;
+    if (Number(bubble) !== (lastBubble.get(item.sub) ?? -1) + 1) {
+      result.outOfOrder += 1;
+    }
     lastBubble.set(item.sub, Number(bubble));
     pendingReplies -= 1;
   };
+}
+
+function seconds(ms: number): string {
+  return (ms / 1000).toFixed(1);
 }
 
 async function run(
@@ -152,15 +165,16 @@ async function run(
   const started = Date.now();
   const running = workers(recorder(result));
   await traffic(campaign, replies);
-  while (result.replyLatencyMs.length < CONVERSATIONS * BUBBLES) await sleep(20);
+  while (result.replyLatencyMs.length < CONVERSATIONS * BUBBLES) {
+    await sleep(20);
+  }
   const repliesDoneAt = Date.now();
   await drained(() => campaign.stats());
   await drained(() => replies.stats());
   await Promise.all(running.map((w) => w.stop()));
 
-  const sorted = [...result.replyLatencyMs].sort((a, b) => a - b);
+  const sorted = result.replyLatencyMs.toSorted((a, b) => a - b);
   const pct = (p: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
-  const seconds = (ms: number) => (ms / 1000).toFixed(1);
   console.log(`\n${label}`);
   console.log(
     `  reply to the contact: p50 ${pct(0.5)} ms · p95 ${pct(0.95)} ms · max ${sorted.at(-1)} ms`,

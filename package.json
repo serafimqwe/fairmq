@@ -3,14 +3,14 @@
   "version": "0.1.0-beta.1",
   "description": "Grouped job queue on Valkey/Redis: fair rotation between groups, ordering per subgroup, and a per-group rate limit at admission.",
   "keywords": [
-    "queue",
-    "valkey",
-    "redis",
     "fair-queue",
-    "rate-limit",
-    "job-queue",
     "grouped-queue",
-    "ioredis"
+    "ioredis",
+    "job-queue",
+    "queue",
+    "rate-limit",
+    "redis",
+    "valkey"
   ],
   "license": "MIT",
   "author": "Jackson Vieira <jackson@getbots.com.br>",
@@ -33,6 +33,10 @@
       "default": "./dist/index.js"
     }
   },
+  "publishConfig": {
+    "access": "public",
+    "tag": "beta"
+  },
   "scripts": {
     "build": "tsx tools/build-lua.ts --check && rm -rf dist && tsc -p tsconfig.build.json",
     "test": "vitest run",
@@ -43,14 +47,23 @@
     "lua": "tsx tools/build-lua.ts",
     "lua:check": "tsx tools/build-lua.ts --check",
     "docs:dev": "pnpm --filter fairqueue-docs dev",
-    "docs:build": "pnpm --filter fairqueue-docs build"
+    "docs:build": "pnpm --filter fairqueue-docs build",
+    "lint": "oxlint --deny-warnings && pnpm lint:lua",
+    "lint:lua": "tsx tools/build-lua.ts --check --emit node_modules/.cache/lua-lint && selene node_modules/.cache/lua-lint",
+    "format": "oxfmt . && stylua src/lua",
+    "format:check": "oxfmt --check . && stylua --check src/lua"
   },
   "devDependencies": {
+    "@cloudflare/oxlint-config": "0.3.0",
+    "@johnnymorganz/stylua-bin": "^2.7.0",
     "@types/luaparse": "^0.2.13",
     "@types/node": "^25.5.0",
     "ioredis": "5.10.1",
     "luaparse": "^0.3.1",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
     "testcontainers": "^12.1.0",
+    "tsrs": "7.1.0-rc.3",
     "tsx": "^4.22.4",
     "typescript": "^7.0.2",
     "vitest": "^4.1.0"
@@ -61,9 +74,5 @@
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@10.33.0",
-  "publishConfig": {
-    "access": "public",
-    "tag": "beta"
-  }
+  "packageManager": "pnpm@10.33.0"
 }

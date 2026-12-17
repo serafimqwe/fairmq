@@ -6,7 +6,7 @@ import { buildAll, checkScript, LuaCheckError, renderModule } from "../tools/lua
 
 const LUA_DIR = new URL("../src/lua/", import.meta.url).pathname;
 
-function check(lua: string, args: string[] = [], rest: string | null = null): () => void {
+function check(lua: string, args: Array<string> = [], rest: string | null = null): () => void {
   const prologue = `local ARG = { ${args.map((a, i) => `${a} = ARGV[${i + 1}]`).join(", ")} }`;
   return () => checkScript({ name: "t", args, rest, lua: `${prologue}\n${lua}` });
 }
@@ -18,7 +18,7 @@ describe("lua build", () => {
   });
 
   it("registers one command per script, the ones GroupedRedis declares", () => {
-    const declared: Array<keyof GroupedRedis> = [
+    const declared: Array<keyof GroupedRedis & string> = [
       "gqAdd",
       "gqClaim",
       "gqAck",
@@ -32,8 +32,8 @@ describe("lua build", () => {
     expect(
       Object.values(SCRIPTS)
         .map((s) => s.command)
-        .sort(),
-    ).toEqual([...declared].sort());
+        .toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(declared.toSorted((a, b) => a.localeCompare(b)));
   });
 
   it("accepts valid Lua that reads its declared arguments", () => {

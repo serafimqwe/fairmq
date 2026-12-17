@@ -32,6 +32,35 @@ jobs:
       - run: pnpm build
       - run: npm audit signatures
 
+  lint:
+    name: lint and format
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      SELENE_VERSION: "0.33.0"
+      SELENE_SHA256: 713a9c35758e51ca008a00f6fdc2bdfe36504a04212f06e63013fa5a6fe41168
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # selene ships no npm package: the release binary, checked against a pinned hash.
+      - name: install selene
+        run: |
+          curl -sfLo selene.zip "https://github.com/Kampfkarren/selene/releases/download/${SELENE_VERSION}/selene-${SELENE_VERSION}-linux.zip"
+          echo "${SELENE_SHA256}  selene.zip" | sha256sum -c -
+          unzip -q selene.zip -d "$RUNNER_TEMP/selene"
+          chmod +x "$RUNNER_TEMP/selene/selene"
+          echo "$RUNNER_TEMP/selene" >> "$GITHUB_PATH"
+      - run: pnpm format:check
+      - run: pnpm lint
+
   test:
     name: test (node ${{ matrix.node }}, ${{ matrix.server }})
     runs-on: ubuntu-latest

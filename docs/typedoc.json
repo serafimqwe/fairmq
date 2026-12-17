@@ -1,21 +1,14 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "entryPoints": [
-    "../src/index.ts"
-  ],
+  "entryPoints": ["../src/index.ts"],
   "tsconfig": "../tsconfig.build.json",
   "out": "api",
-  "plugin": [
-    "typedoc-plugin-markdown",
-    "typedoc-vitepress-theme"
-  ],
+  "plugin": ["typedoc-plugin-markdown", "typedoc-vitepress-theme"],
   "docsRoot": ".",
   "readme": "none",
   "excludePrivate": true,
   "excludeInternal": true,
   "githubPages": false,
   "sourceLinkTemplate": "https://github.com/serafimqwe/fairqueue/blob/main/{path}#L{line}",
-  "intentionallyNotExported": [
-    "ScriptList"
-  ]
+  "intentionallyNotExported": ["ScriptList"]
 }

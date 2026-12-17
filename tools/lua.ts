@@ -54,7 +54,7 @@ export interface BuiltScript {
   name: string;
   /** The command registered in ioredis: `gqAckClaim`. */
   command: string;
-  args: string[];
+  args: Array<string>;
   rest: string | null;
   lua: string;
 }
@@ -62,33 +62,42 @@ export interface BuiltScript {
 export class LuaCheckError extends Error {}
 
 function commandOf(name: string): string {
-  return `gq${name.replace(/(^|-)(\w)/g, (_, _dash: string, c: string) => c.toUpperCase())}`;
+  return `gq${name.replaceAll(/(^|-)(\w)/g, (_, _dash: string, c: string) => c.toUpperCase())}`;
 }
 
 interface Header {
-  includes: string[];
-  args: string[];
+  includes: Array<string>;
+  args: Array<string>;
   rest: string | null;
   body: string;
 }
 
 function readHeader(file: string, source: string): Header {
-  const includes: string[] = [];
-  const args: string[] = [];
+  const includes: Array<string> = [];
+  const args: Array<string> = [];
   let rest: string | null = null;
-  const body: string[] = [];
+  const body: Array<string> = [];
   for (const line of source.split("\n")) {
     const include = INCLUDE.exec(line);
     const arg = ARG.exec(line);
     const restMatch = REST.exec(line);
-    if (include?.[1] !== undefined) includes.push(include[1]);
-    else if (arg?.[1] !== undefined) {
-      if (rest !== null) throw new LuaCheckError(`${file}: @arg ${arg[1]} after @rest`);
-      if (args.includes(arg[1])) throw new LuaCheckError(`${file}: @arg ${arg[1]} twice`);
+    if (include?.[1] !== undefined) {
+      includes.push(include[1]);
+    } else if (arg?.[1] !== undefined) {
+      if (rest !== null) {
+        throw new LuaCheckError(`${file}: @arg ${arg[1]} after @rest`);
+      }
+      if (args.includes(arg[1])) {
+        throw new LuaCheckError(`${file}: @arg ${arg[1]} twice`);
+      }
       args.push(arg[1]);
-    } else if (restMatch?.[1] !== undefined) rest = restMatch[1];
-    else if (/^---\s*@/.test(line)) throw new LuaCheckError(`${file}: unknown directive ${line}`);
-    else body.push(line);
+    } else if (restMatch?.[1] !== undefined) {
+      rest = restMatch[1];
+    } else if (/^---\s*@/.test(line)) {
+      throw new LuaCheckError(`${file}: unknown directive ${line}`);
+    } else {
+      body.push(line);
+    }
   }
   return { includes, args, rest, body: body.join("\n").trim() };
 }
@@ -96,16 +105,18 @@ function readHeader(file: string, source: string): Header {
 /** The includes depth-first, each once, in the order they appear. */
 function resolveIncludes(
   libDir: string,
-  names: string[],
+  names: Array<string>,
   seen: Set<string>,
-  stack: string[],
-): string[] {
-  const out: string[] = [];
+  stack: Array<string>,
+): Array<string> {
+  const out: Array<string> = [];
   for (const name of names) {
     if (stack.includes(name)) {
       throw new LuaCheckError(`include cycle: ${[...stack, name].join(" -> ")}`);
     }
-    if (seen.has(name)) continue;
+    if (seen.has(name)) {
+      continue;
+    }
     const file = join(libDir, `${name}.lua`);
     const header = readHeader(file, readFileSync(file, "utf8"));
     if (header.args.length > 0 || header.rest !== null) {
@@ -118,10 +129,15 @@ function resolveIncludes(
   return out;
 }
 
-function prologue(args: string[], rest: string | null): string {
+function prologue(args: Array<string>, rest: string | null): string {
+  if (args.length === 0 && rest === null) {
+    return "-- (no arguments)";
+  }
   const fields = args.map((a, i) => `${a} = ARGV[${i + 1}]`).join(", ");
   const lines = [`local ARG = { ${fields} }`];
-  if (rest !== null) lines.push(`local REST = ${args.length + 1}`);
+  if (rest !== null) {
+    lines.push(`local REST = ${args.length + 1}`);
+  }
   return lines.join("\n");
 }
 
@@ -138,10 +154,10 @@ export function buildScript(luaDir: string, file: string): BuiltScript {
   return built;
 }
 
-export function buildAll(luaDir: string): BuiltScript[] {
+export function buildAll(luaDir: string): Array<BuiltScript> {
   return readdirSync(luaDir)
     .filter((f) => f.endsWith(".lua"))
-    .sort()
+    .toSorted()
     .map((f) => buildScript(luaDir, f));
 }
 
@@ -153,9 +169,11 @@ function isLocal(node: luaparse.Identifier): boolean {
   return (node as luaparse.Identifier & { isLocal?: boolean }).isLocal === true;
 }
 
-export function checkScript(script: Pick<BuiltScript, "name" | "args" | "rest" | "lua">): void {
-  // Every node the parser creates passes through here: the whole tree, without walking it.
-  const nodes: luaparse.Node[] = [];
+type CheckedScript = Pick<BuiltScript, "name" | "args" | "rest" | "lua">;
+
+/** Every node the parser creates: the whole tree, without walking it. */
+function parseNodes(script: CheckedScript): Array<luaparse.Node> {
+  const nodes: Array<luaparse.Node> = [];
   try {
     luaparse.parse(script.lua, {
       luaVersion: "5.1",
@@ -163,54 +181,80 @@ export function checkScript(script: Pick<BuiltScript, "name" | "args" | "rest" |
       locations: true,
       onCreateNode: (node) => nodes.push(node),
     });
-  } catch (err) {
-    throw new LuaCheckError(`${script.name}: ${err instanceof Error ? err.message : String(err)}`);
+  } catch (error) {
+    throw new LuaCheckError(
+      `${script.name}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
+  return nodes;
+}
+
+/** What is wrong with one node; the `ARG.x` it reads goes into `used`. */
+function nodeProblems(
+  node: luaparse.Node,
+  script: CheckedScript,
+  prologueLines: number,
+  used: Set<string>,
+): Array<string> {
+  const line = node.loc?.start.line ?? 0;
+  const problems: Array<string> = [];
+  if (node.type === "Identifier" && !isLocal(node) && !GLOBALS.has(node.name)) {
+    problems.push(`line ${line}: global \`${node.name}\` (missing \`local\` or a typo?)`);
+  }
+  if (
+    node.type === "Identifier" &&
+    node.name === "ARGV" &&
+    script.rest === null &&
+    line > prologueLines
+  ) {
+    problems.push(`line ${line}: ARGV read directly; declare it with @arg`);
+  }
+  if (
+    node.type === "MemberExpression" &&
+    node.base.type === "Identifier" &&
+    node.base.name === "ARG"
+  ) {
+    used.add(node.identifier.name);
+    if (!script.args.includes(node.identifier.name)) {
+      problems.push(`line ${line}: ARG.${node.identifier.name} is not declared`);
+    }
+  }
+  return problems;
+}
+
+export function checkScript(script: CheckedScript): void {
+  const nodes = parseNodes(script);
   // `redis.call` and `{ id = ... }` are not variable reads: the field name
   // and the table key are left out of the globals count.
   const fieldNames = new Set<luaparse.Node>();
   for (const node of nodes) {
-    if (node.type === "MemberExpression") fieldNames.add(node.identifier);
-    if (node.type === "TableKeyString") fieldNames.add(node.key);
+    if (node.type === "MemberExpression") {
+      fieldNames.add(node.identifier);
+    }
+    if (node.type === "TableKeyString") {
+      fieldNames.add(node.key);
+    }
   }
   // The prologue is the only place that reads ARGV by position.
   const prologueLines = prologue(script.args, script.rest).split("\n").length;
-  const problems: string[] = [];
+  const problems: Array<string> = [];
   const used = new Set<string>();
   for (const node of nodes) {
-    if (fieldNames.has(node)) continue;
-    const line = node.loc?.start.line ?? 0;
-    if (node.type === "Identifier" && !isLocal(node) && !GLOBALS.has(node.name)) {
-      problems.push(`line ${line}: global \`${node.name}\` (missing \`local\` or a typo?)`);
-    }
-    if (
-      node.type === "Identifier" &&
-      node.name === "ARGV" &&
-      script.rest === null &&
-      line > prologueLines
-    ) {
-      problems.push(`line ${line}: ARGV read directly; declare it with @arg`);
-    }
-    if (
-      node.type === "MemberExpression" &&
-      node.base.type === "Identifier" &&
-      node.base.name === "ARG"
-    ) {
-      used.add(node.identifier.name);
-      if (!script.args.includes(node.identifier.name)) {
-        problems.push(`line ${line}: ARG.${node.identifier.name} is not declared`);
-      }
+    if (!fieldNames.has(node)) {
+      problems.push(...nodeProblems(node, script, prologueLines, used));
     }
   }
   for (const arg of script.args) {
-    if (!used.has(arg)) problems.push(`@arg ${arg} is never read`);
+    if (!used.has(arg)) {
+      problems.push(`@arg ${arg} is never read`);
+    }
   }
   if (problems.length > 0) {
     throw new LuaCheckError(`${script.name}.lua:\n  ${problems.join("\n  ")}`);
   }
 }
 
-export function renderModule(scripts: BuiltScript[]): string {
+export function renderModule(scripts: Array<BuiltScript>): string {
   const entries = scripts.map((s) => {
     const key = s.command.slice(2, 3).toLowerCase() + s.command.slice(3);
     return [

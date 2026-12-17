@@ -43,7 +43,11 @@ local function claim(want, lease, ordered, rate, burst, waiter)
         local s = subs[1]
         local sk = subKey(g, s)
         local id
-        if ordered == '1' then id = redis.call('LINDEX', sk, 0) else id = redis.call('LPOP', sk) end
+        if ordered == '1' then
+          id = redis.call('LINDEX', sk, 0)
+        else
+          id = redis.call('LPOP', sk)
+        end
         if not id then
           redis.call('ZREM', P .. 'subs:' .. g, s)
         else
@@ -83,9 +87,7 @@ local function claim(want, lease, ordered, rate, burst, waiter)
   if waiter ~= nil then
     local head = redis.call('ZRANGE', P .. 'ready', 0, 0, 'WITHSCORES')
     local armed = redis.call('GET', P .. 'armed')
-    if armed and string.match(armed, '|(.*)$') == waiter then
-      redis.call('DEL', P .. 'armed')
-    end
+    if armed and string.match(armed, '|(.*)$') == waiter then redis.call('DEL', P .. 'armed') end
     if #head > 0 then
       waitMs = math.max(0, math.ceil(tonumber(head[2]) - now))
       if got >= want then
