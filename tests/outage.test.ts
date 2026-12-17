@@ -239,6 +239,7 @@ describe("Valkey paused", { timeout: 30_000 }, () => {
   async function freezeWithXInFlight(concurrency: number) {
     const q = env.queue({ leaseMs: 2000 });
     await add(q, "x", "s1");
+    const renew = q.extend.bind(q);
     const extend = vi.spyOn(q, "extend");
     const gates = new Map<number, PromiseWithResolvers<void>>(
       [0, 1].map((attempt) => [attempt, Promise.withResolvers<void>()]),
@@ -257,6 +258,18 @@ describe("Valkey paused", { timeout: 30_000 }, () => {
     // Freeze right after a renewal lands, so no renewal sits unanswered across the pause.
     const renewals = extend.mock.settledResults.length;
     await waitFor(() => expect(extend.mock.settledResults.length).toBeGreaterThan(renewals));
+    // A renewal that reaches Valkey before the reap revives the expired lease; hold renewals so the reap goes first.
+    const reapLanded = Promise.withResolvers<void>();
+    extend.mockImplementation(async (leases) => {
+      await reapLanded.promise;
+      return renew(leases);
+    });
+    if (concurrency > 1) {
+      // Freeze as the free slot's idle wait begins, well before its 500 ms interrupt, so that wait hangs.
+      const pop = vi.spyOn(started.blocking, "bzpopmin");
+      const waits = pop.mock.calls.length;
+      await waitFor(() => expect(pop.mock.calls.length).toBeGreaterThan(waits));
+    }
     await env.server.pause();
     try {
       await sleep(q.options.leaseMs + 500);
@@ -264,6 +277,7 @@ describe("Valkey paused", { timeout: 30_000 }, () => {
       await env.server.unpause();
     }
     await waitFor(async () => expect((await q.stats()).counters.reaped).toBe(1));
+    reapLanded.resolve();
     const release = (attempt: number) => gates.get(attempt)?.resolve();
     return { q, ledger, release, ...started };
   }
