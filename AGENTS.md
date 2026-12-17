@@ -2,8 +2,9 @@
 
 How to install `@jacksonserafim/fairqueue` and wire it into a project. To
 work on fairqueue itself, start from the "Development" section of the
-[README](README.md), and write commit messages, docs and code comments in
-English.
+[README](README.md) and [CONTRIBUTING](CONTRIBUTING.md), and write commit
+messages, docs and code comments in English. Comments say why, in one line:
+see "Comments" in CONTRIBUTING.
 
 ## Install the latest version
 
