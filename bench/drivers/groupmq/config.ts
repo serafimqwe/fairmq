@@ -8,6 +8,8 @@ export const GROUPMQ_CONFIG = {
   keepFailed: 0,
   /** The default, and fairqueue's `maxAttempts`; the handler never throws, so it doesn't move the numbers. */
   maxAttempts: 3,
+  /** Upper end of the "many groups: 50-100" advice in the type's docs: these workloads also have high job volume. */
+  reserveScanLimit: 100,
   /** How long `worker.close()` waits for the jobs in flight, as fairqueue's `drainTimeoutMs`. */
   closeTimeoutMs: 25_000,
 } as const;

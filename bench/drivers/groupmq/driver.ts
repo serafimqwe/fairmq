@@ -45,6 +45,7 @@ function queueFor(redis: Redis, spec: QueueSpec): Queue<string> {
     maxAttempts: GROUPMQ_CONFIG.maxAttempts,
     keepCompleted: GROUPMQ_CONFIG.keepCompleted,
     keepFailed: GROUPMQ_CONFIG.keepFailed,
+    reserveScanLimit: GROUPMQ_CONFIG.reserveScanLimit,
   });
 }
 
