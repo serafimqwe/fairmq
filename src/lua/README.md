@@ -29,7 +29,9 @@ The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single sl
 - `item:<id>` hash — payload, group, subgroup, attempts, cost, deadline
 - `sub:<g>:<s>` FIFO list of the subgroup's ids
 - `subs:<g>` zset of the group's subgroups with work, score = ready at
-- `ready` zset of groups, score = when the group can be served
+- `ready` zset of groups, score = when the group can be served; a
+  paused group scores at its pause's end, or is absent when the pause
+  has no end
 - `bucket:<g>` hash of the group's token bucket
 - `rate:<g>` hash of the group's OWN rate and burst; without it, the
   queue's apply (what `claim` receives)
@@ -48,6 +50,11 @@ The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single sl
   `reap` trims at most 10 of the oldest past the count or age cap, so the
   work per call stays bounded
 - `reaping` short lock that allows one `reap` per interval
+- `paused` zset of paused groups, score = when the pause ends (`+inf` =
+  until `resume`). Read only when a group is (re)scheduled, never by
+  `claim`'s loop; ended entries stay until the next `pause`/`resume`
+- `paused-all` `inf` or `<until ms>` (with `PXAT`, so it ends on its
+  own): `claim` reads it once per call and hands out nothing while it exists
 - `armed` `<time>|<worker>`: an idle worker is already waiting until that
   time, so a deferred item due later needs no
   signal; expires on its own if the worker disappears
@@ -67,5 +74,11 @@ microsecond fraction of `TIME` (plus 1 µs per item served in the same `claim`,
 which remains eligible within it), so whoever had been waiting longest comes
 first — a group with 10k items does not hold back the one that has one, not even when
 the `claim`s are one item each (`ackAndPoll`).
+
+Pause: `pause` moves the group's `ready` score to the pause's end (or
+removes it), and `schedule` (via `placeReady`) never scores a paused group
+before that end. So `claim` simply doesn't see a paused group: no tokens
+spent, no per-claim check. `resume` puts it back at its first subgroup's
+score and `wake`s.
 
 The clock is the server's `TIME`, the only one all hosts share.

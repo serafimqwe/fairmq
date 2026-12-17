@@ -35,6 +35,10 @@ describe("lua build", () => {
       "gqListDropped",
       "gqRetryDropped",
       "gqPurgeDropped",
+      "gqPause",
+      "gqResume",
+      "gqPauseAll",
+      "gqResumeAll",
     ];
     expect(
       Object.values(SCRIPTS)

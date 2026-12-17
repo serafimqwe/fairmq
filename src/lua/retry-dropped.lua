@@ -9,8 +9,8 @@ local payload, g, s, cost = unpack(redis.call('HMGET', deadKey, 'p', 'g', 's', '
 if not payload then return 0 end
 if redis.call('EXISTS', P .. 'item:' .. id) == 1 then return -1 end
 local now = nowMs()
-local at = addItem(id, g, s, payload, 0, cost or 1, ARG.ordered, now)
+local _, readyAt = addItem(id, g, s, payload, 0, cost or 1, ARG.ordered, now)
 redis.call('DEL', deadKey)
 redis.call('ZREM', P .. 'dead', id)
-wake(at, now)
+if readyAt then wake(readyAt, now) end
 return 1

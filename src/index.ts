@@ -5,11 +5,7 @@ export {
   type GroupedAddInput,
   type GroupedCounters,
   type GroupedItem,
-  type GroupedItemInfo,
-  type GroupedItemPage,
-  type GroupedItemState,
   type GroupedLease,
-  type GroupedListOptions,
   type GroupedOutcome,
   type GroupedPoll,
   type GroupedQueueOptions,
@@ -17,6 +13,7 @@ export {
   type GroupedRedis,
   type GroupRate,
   type GroupWaiting,
+  type GroupWaitingState,
 } from "./queue.js";
 export {
   combineHooks,
@@ -31,6 +28,12 @@ export {
   type GroupedWorkerHooks,
   type GroupedWorkerOptions,
 } from "./worker.js";
+export type {
+  GroupedItemInfo,
+  GroupedItemPage,
+  GroupedItemState,
+  GroupedListOptions,
+} from "./inspect.js";
 export type {
   GroupedDeadLetterOptions,
   GroupedDropInfo,

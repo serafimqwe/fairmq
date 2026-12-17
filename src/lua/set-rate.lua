@@ -13,7 +13,9 @@ end
 -- A group waiting for a token under the old rate moves back to now, so a raise applies at once.
 local now = nowMs()
 local score = redis.call('ZSCORE', P .. 'ready', g)
-if score and tonumber(score) > now then
+local pausedUntil = redis.call('ZSCORE', P .. 'paused', g)
+local paused = pausedUntil and (pausedUntil == 'inf' or tonumber(pausedUntil) > now)
+if score and tonumber(score) > now and not paused then
   local head = redis.call('ZRANGE', P .. 'subs:' .. g, 0, 0, 'WITHSCORES')
   if #head > 0 and tonumber(head[2]) <= now then
     redis.call('ZADD', P .. 'ready', now, g)

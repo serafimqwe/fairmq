@@ -4,6 +4,12 @@
 -- `fine`: the caller's `fineNowMs()`, so a script that already read `TIME` doesn't read it again.
 local function claim(want, lease, ordered, rate, burst, waiter, fine)
   local now = math.floor(fine)
+  -- One O(1) read per claim: a paused queue hands out nothing and says when to look again.
+  local pausedAllUntil = redis.call('GET', P .. 'paused-all')
+  if pausedAllUntil then
+    if pausedAllUntil == 'inf' then return { -1, now } end
+    return { math.max(0, tonumber(pausedAllUntil) - now), now }
+  end
   -- Groups served in this claim go to the back but stay eligible until its last step.
   local eligibleUntil = string.format('%.3f', fine + (want + 1) / 1000)
   local out = {}
