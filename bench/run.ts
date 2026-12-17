@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { Redis } from "ioredis";
-import { DRIVERS, loadDriver } from "./drivers/index.js";
+import { DRIVER_NAMES, loadDriver } from "./drivers/index.js";
 import { gitInfo, sessionEnv } from "./lib/env.js";
 import { pin, pinningFromEnv } from "./lib/pinning.js";
 import { runSession } from "./lib/session.js";
@@ -17,7 +17,7 @@ import { loadWorkloads } from "./lib/workload.js";
 
 const { values } = parseArgs({
   options: {
-    drivers: { type: "string", default: Object.keys(DRIVERS).join(",") },
+    drivers: { type: "string", default: DRIVER_NAMES.join(",") },
     workloads: { type: "string" },
     rounds: { type: "string", default: "5" },
     scale: { type: "string", default: "1" },

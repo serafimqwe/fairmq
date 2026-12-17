@@ -95,20 +95,20 @@ not connecting.
 
 ## Layout
 
-| Path                        | What                                                            |
-| --------------------------- | --------------------------------------------------------------- |
-| `drivers/types.ts`          | the `Driver` interface: features, producer, worker              |
-| `drivers/index.ts`          | every driver by name; add a new one here                        |
-| `drivers/payload.ts`        | the payload all drivers store (sequence and due time)           |
-| `drivers/<library>/`        | the driver and its committed configuration                      |
-| `workloads/<key>.json`      | one scenario each; `requires` lists the features it needs       |
-| `run.ts`                    | the command line: a session → `results/`                        |
-| `lib/session.ts`            | the orchestrator: rounds, fresh state, warm-up, metrics per run |
-| `lib/worker.ts`, `procs.ts` | the forked worker process and the orchestrator's handle on it   |
-| `lib/metrics.ts`            | INFO deltas, HdrHistogram latency, order, rate                  |
-| `lib/env.ts`, `pinning.ts`  | `env.json` and `taskset` pinning                                |
-| `compare.ts`                | CI's regression gate                                            |
-| `compose.yml`               | Valkey and the harness on separate cpusets                      |
+| Path                        | What                                                              |
+| --------------------------- | ----------------------------------------------------------------- |
+| `drivers/types.ts`          | the `Driver` interface: features, producer, worker                |
+| `drivers/index.ts`          | every driver by name: `DRIVER_NAMES` and a `case` in `loadDriver` |
+| `drivers/payload.ts`        | the payload all drivers store (sequence and due time)             |
+| `drivers/<library>/`        | the driver and its committed configuration                        |
+| `workloads/<key>.json`      | one scenario each; `requires` lists the features it needs         |
+| `run.ts`                    | the command line: a session → `results/`                          |
+| `lib/session.ts`            | the orchestrator: rounds, fresh state, warm-up, metrics per run   |
+| `lib/worker.ts`, `procs.ts` | the forked worker process and the orchestrator's handle on it     |
+| `lib/metrics.ts`            | INFO deltas, HdrHistogram latency, order, rate                    |
+| `lib/env.ts`, `pinning.ts`  | `env.json` and `taskset` pinning                                  |
+| `compare.ts`                | CI's regression gate                                              |
+| `compose.yml`               | Valkey and the harness on separate cpusets                        |
 
 ### Adding a driver
 
@@ -118,4 +118,4 @@ not connecting.
    every library runs the same handler and is timed the same way.
 3. Declare only the features the library documents in `supports`, with a link per feature in
    `docs`; commit its settings next to it, with the reason for each choice the docs leave open.
-4. Register it in `drivers/index.ts`.
+4. Register it in `drivers/index.ts`: its name in `DRIVER_NAMES` and a `case` in `loadDriver`.
