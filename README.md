@@ -412,7 +412,4 @@ Still missing:
 - `pause(group, until)`, for breaker and `Retry-After`;
 - DLQ: keep the dropped item with the last error, list and reprocess;
 - per-group numbers in `stats()`;
-- cluster-mode client (ioredis `Cluster`);
-- Valkey outage tests (the process that dies with an item in flight,
-  shutdown with items in flight, the worker that loses the lease and the silent
-  blocking connection already have tests).
+- cluster-mode client (ioredis `Cluster`).
