@@ -101,6 +101,7 @@ not connecting.
 | `drivers/index.ts`          | every driver by name: `DRIVER_NAMES` and a `case` in `loadDriver` |
 | `drivers/payload.ts`        | the payload all drivers store (sequence and due time)             |
 | `drivers/<library>/`        | the driver and its committed configuration                        |
+| `drivers/bullmq/README.md`  | BullMQ: the feature mapping and every setting, with its source    |
 | `workloads/<key>.json`      | one scenario each; `requires` lists the features it needs         |
 | `run.ts`                    | the command line: a session → `results/`                          |
 | `lib/session.ts`            | the orchestrator: rounds, fresh state, warm-up, metrics per run   |
