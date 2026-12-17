@@ -106,7 +106,8 @@ jobs:
       - run: pnpm docs:build
 
   dependency-review:
-    if: github.event_name == 'pull_request'
+    # The dependency graph it reads is free for public repositories only.
+    if: github.event_name == 'pull_request' && !github.event.repository.private
     runs-on: ubuntu-latest
     permissions:
       contents: read
