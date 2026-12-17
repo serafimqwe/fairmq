@@ -110,9 +110,12 @@ Each step ends in a state you can check.
 
    In the handler: throwing = retry after `backoffMs`; `throw new
    GroupedDefer(ms)` = defer without spending an attempt (a `429` with
-   `Retry-After`); `isTerminal` = drop right away. A dropped item is
-   **gone**, payload included: if it must not disappear, save it to your
-   database when `item.attempts + 1 >= maxAttempts`, before rethrowing.
+   `Retry-After`); `isTerminal` = drop right away. A dropped item goes to
+   the dead letter set with its payload, the reason and the last error
+   (`name: message`): `queue.listDropped`, `queue.retryDropped(id)`,
+   `queue.purgeDropped`. It is capped (`deadLetter: { maxCount, maxAgeMs }`,
+   default 10,000 and 7 days), so if a dropped item must be kept longer than
+   that, save it to your database when `item.attempts + 1 >= maxAttempts`.
 
 5. **Shut down.** Done when SIGTERM waits for the items in flight:
 
@@ -125,7 +128,8 @@ Each step ends in a state you can check.
    ```
 
 6. **Observe.** Export `queue.stats()` every 10–30 s; alert on
-   `oldestAwaitingMs` and on the rate of `counters.dropped`.
+   `oldestAwaitingMs` and on the rate of `counters.dropped`; `deadLetters`
+   is how many dropped items wait in the dead letter set.
 
 The integration is ready when all six steps hold and every item of the
 "Short checklist" in [docs/production.md](docs/production.md) is ticked.
@@ -150,5 +154,8 @@ The integration is ready when all six steps hold and every item of the
   N names on separate instances, the shard picked by a stable hash of the
   group. "Sharding a queue across names" in
   [docs/production.md](docs/production.md).
-- **What does not exist yet** (DLQ, `pause`, cluster, priority, cron):
+- **Inspecting or reprocessing dropped items**: `queue.listDropped`,
+  `queue.retryDropped(id)`, `queue.purgeDropped({ olderThanMs })`; "Dead
+  letter queue (DLQ)" in the README.
+- **What does not exist yet** (`pause`, cluster, priority, cron):
   "What the queue covers" and "Status" in the README.

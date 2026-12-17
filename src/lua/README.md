@@ -40,6 +40,13 @@ The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single sl
   time of the next deferred item. Two members at most
 - `count` hash of the counters (done, dropped, retried, deferred,
   reaped, stale), which only grow
+- `dead` zset of the dead letters, score = when the item was dropped
+- `dead:<id>` hash of a dead letter — payload, group, subgroup, attempts,
+  cost, enqueued at, dropped at (`at`), reason (`why`: attempts, terminal,
+  reaped) and the last error (`err`, `name: message`, at most 200 chars).
+  `ack` with outcome `dropped` moves `item:<id>` here; every drop and every
+  `reap` trims at most 10 of the oldest past the count or age cap, so the
+  work per call stays bounded
 - `reaping` short lock that allows one `reap` per interval
 - `armed` `<time>|<worker>`: an idle worker is already waiting until that
   time, so a deferred item due later needs no

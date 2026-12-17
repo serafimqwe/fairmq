@@ -1,6 +1,6 @@
 --- @include "common"
 
--- Returns {awaiting, deferred, inflight, oldestMs, groups, done, dropped, retried, deferred, reaped, stale}.
+-- Returns {awaiting, deferred, inflight, oldestMs, groups, done, dropped, retried, deferred, reaped, stale, dead letters}.
 local now = nowMs()
 local awaiting = redis.call('ZCOUNT', P .. 'enq', '-inf', now)
 local deferred = redis.call('ZCOUNT', P .. 'enq', '(' .. now, '+inf')
@@ -14,4 +14,5 @@ local out = { awaiting, deferred, inflight, oldest, redis.call('ZCARD', P .. 're
 for i = 1, 6 do
   out[#out + 1] = tonumber(c[i]) or 0
 end
+out[#out + 1] = redis.call('ZCARD', P .. 'dead')
 return out

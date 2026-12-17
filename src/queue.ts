@@ -1,4 +1,10 @@
 import type { Redis } from "ioredis";
+import { deadCapsOf, describeError, PURGE_BATCH, toDroppedItems } from "./dead-letter.js";
+import type {
+  GroupedDeadLetterOptions,
+  GroupedDropInfo,
+  GroupedDroppedPage,
+} from "./dead-letter.js";
 import { SCRIPTS } from "./generated/scripts.js";
 
 /**
@@ -15,6 +21,11 @@ export interface GroupedQueueOptions {
   burst?: number;
   /** How long an in-flight item holds its turn before `reap` returns it. */
   leaseMs: number;
+  /**
+   * Where dropped items go: kept in the dead letter set, trimmed oldest first past `maxCount`
+   * or `maxAgeMs` (defaults 10000 and 7 days). `false` deletes a dropped item, payload included.
+   */
+  deadLetter?: GroupedDeadLetterOptions | false;
 }
 
 export interface GroupedItem {
@@ -45,7 +56,7 @@ export interface GroupedLease {
   token: string;
 }
 
-/** `done`: finished; `dropped`: gave up for good. Both leave the queue. */
+/** `done`: finished; `dropped`: gave up, kept in the dead letter set unless `deadLetter: false`. */
 export type GroupedOutcome = "done" | "dropped";
 
 export interface GroupedAddInput {
@@ -85,6 +96,8 @@ export interface GroupedQueueStats {
   oldestAwaitingMs: number;
   groups: number;
   counters: GroupedCounters;
+  /** Items in the dead letter set now (not a counter: retry, purge and the caps remove them). */
+  deadLetters: number;
 }
 
 /** `awaiting`: ready to claim; `deferred`: ready at `readyAt`, later; `inflight`: claimed, under a lease. */
@@ -136,6 +149,9 @@ export interface GroupedRedis extends Redis {
   gqGetItem(prefix: string, ...args: Array<string>): Promise<Array<string>>;
   gqListItems(prefix: string, ...args: Array<string>): Promise<Array<string>>;
   gqGroupsWaiting(prefix: string, ...args: Array<string>): Promise<ScriptList>;
+  gqListDropped(prefix: string, ...args: Array<string>): Promise<Array<string>>;
+  gqRetryDropped(prefix: string, ...args: Array<string>): Promise<number>;
+  gqPurgeDropped(prefix: string, ...args: Array<string>): Promise<Array<number>>;
 }
 
 type ScriptName = keyof typeof SCRIPTS;
@@ -172,6 +188,7 @@ export async function loadGroupedScripts(client: Redis): Promise<void> {
 export class GroupedQueue {
   readonly prefix: string;
   private readonly orderedFlag: string;
+  private readonly deadCaps: { deadMax: number; deadMaxAgeMs: number };
 
   constructor(
     private readonly redis: GroupedRedis,
@@ -179,6 +196,7 @@ export class GroupedQueue {
   ) {
     this.prefix = `gq:{${options.name}}:`;
     this.orderedFlag = options.ordered ? "1" : "0";
+    this.deadCaps = deadCapsOf(options.deadLetter);
   }
 
   /** Idempotent by id: an item that already exists is not added again. */
@@ -226,9 +244,23 @@ export class GroupedQueue {
     );
   }
 
-  /** Removes the item. `false` = stale token: another worker owns the item; nothing changed. */
-  async ack(id: string, token: string, outcome: GroupedOutcome = "done"): Promise<boolean> {
-    const args = scriptArgv("ack", { id, token, ordered: this.orderedFlag, outcome });
+  /**
+   * Removes the item; `dropped` moves it to the dead letter set, described by `drop` (default
+   * reason `terminal`). `false` = stale token: another worker owns the item; nothing changed.
+   */
+  async ack(
+    id: string,
+    token: string,
+    outcome: GroupedOutcome = "done",
+    drop?: GroupedDropInfo,
+  ): Promise<boolean> {
+    const args = scriptArgv("ack", {
+      id,
+      token,
+      ordered: this.orderedFlag,
+      outcome,
+      ...this.dropArgs(drop),
+    });
     return (await this.redis.gqAck(this.prefix, ...args)) === 1;
   }
 
@@ -238,10 +270,18 @@ export class GroupedQueue {
     token: string,
     max: number,
     outcome: GroupedOutcome = "done",
+    drop?: GroupedDropInfo,
   ): Promise<GroupedPoll & { acked: boolean }> {
     const [acked, ...rest] = await this.redis.gqAckClaim(
       this.prefix,
-      ...scriptArgv("ackClaim", { id, token, outcome, want: max, ...this.claimArgs() }),
+      ...scriptArgv("ackClaim", {
+        id,
+        token,
+        outcome,
+        want: max,
+        ...this.claimArgs(),
+        ...this.dropArgs(drop),
+      }),
     );
     return { acked: Number(acked) === 1, ...toPoll(rest) };
   }
@@ -284,18 +324,33 @@ export class GroupedQueue {
 
   /**
    * Requeues expired leases. `guardMs`: one reap per interval across workers (`-1` = skipped).
-   * `maxAttempts`: a lease that expires on the last attempt drops the item.
+   * `maxAttempts`: a lease that expires on the last attempt drops the item (reason `reaped`).
+   * Also trims a few dead letters past the caps, so `maxAgeMs` holds without new drops.
    */
   async reap(max = 100, guardMs = 0, maxAttempts = 0): Promise<number> {
     return this.redis.gqReap(
       this.prefix,
-      ...scriptArgv("reap", { ordered: this.orderedFlag, max, guardMs, maxAttempts }),
+      ...scriptArgv("reap", {
+        ordered: this.orderedFlag,
+        max,
+        guardMs,
+        maxAttempts,
+        ...this.deadCaps,
+      }),
     );
   }
 
   /** Interrupts another connection's blocking wait (the `CLIENT UNBLOCK`). */
   async unblock(clientId: number): Promise<boolean> {
     return (await this.redis.client("UNBLOCK", clientId, "TIMEOUT")) === 1;
+  }
+
+  private dropArgs(drop: GroupedDropInfo | undefined) {
+    return {
+      dropReason: drop?.reason ?? "terminal",
+      dropError: drop?.error === undefined ? "" : describeError(drop.error),
+      ...this.deadCaps,
+    };
   }
 
   private claimArgs() {
@@ -376,6 +431,7 @@ export class GroupedQueue {
       deferrals = 0,
       reaped = 0,
       stale = 0,
+      deadLetters = 0,
     ] = await this.redis.gqStats(this.prefix);
     return {
       awaiting,
@@ -384,7 +440,69 @@ export class GroupedQueue {
       oldestAwaitingMs: oldest,
       groups,
       counters: { done, dropped, retried, deferred: deferrals, reaped, stale },
+      deadLetters,
     };
+  }
+
+  /**
+   * One page of the dead letter set, oldest drop first, read-only and at most 1000 per call.
+   * Like `list`, an entry retried or purged between pages may be missed or repeated.
+   */
+  async listDropped(opts: GroupedListOptions = {}): Promise<GroupedDroppedPage> {
+    const limit = checkedLimit(opts.limit, "listDropped");
+    const after = parseCursor(opts.cursor ?? null);
+    const [nextScore = "", nextId = "", ...fields] = await this.redis.gqListDropped(
+      this.prefix,
+      ...scriptArgv("listDropped", {
+        afterScore: after?.score ?? "",
+        afterId: after?.id ?? "",
+        limit,
+      }),
+    );
+    return {
+      items: toDroppedItems(fields),
+      cursor: nextScore === "" ? null : `${nextScore}:${nextId}`,
+    };
+  }
+
+  /**
+   * Puts a dead letter back in the queue as a new arrival, with its payload and attempts reset
+   * to 0. `false` = no dead letter with that id. Throws if the id is queued again meanwhile:
+   * `add` is idempotent by id, so the two can't both be in the queue.
+   */
+  async retryDropped(id: string): Promise<boolean> {
+    const result = await this.redis.gqRetryDropped(
+      this.prefix,
+      ...scriptArgv("retryDropped", { id, ordered: this.orderedFlag }),
+    );
+    if (result === -1) {
+      throw new Error(
+        `cannot retry dropped item ${JSON.stringify(id)}: an item with that id is in the queue again`,
+      );
+    }
+    return result === 1;
+  }
+
+  /**
+   * Deletes the dead letters dropped at least `olderThanMs` ago (default 0: all of them), in
+   * scripts of at most 1000 each, so Valkey is never blocked long. Returns how many it deleted.
+   */
+  async purgeDropped(opts: { olderThanMs?: number } = {}): Promise<number> {
+    const olderThanMs = Math.max(0, Math.round(opts.olderThanMs ?? 0));
+    let before = "";
+    let total = 0;
+    for (;;) {
+      const [deleted = 0, cutoff = 0] = await this.redis.gqPurgeDropped(
+        this.prefix,
+        ...scriptArgv("purgeDropped", { olderThanMs, before, max: PURGE_BATCH }),
+      );
+      total += deleted;
+      // The first call fixes the cutoff, so drops that land meanwhile don't keep the loop going.
+      before = String(cutoff);
+      if (deleted < PURGE_BATCH) {
+        return total;
+      }
+    }
   }
 
   /** The item and its state, read in one script against the server's clock; `null` = not in the queue. */
@@ -403,10 +521,7 @@ export class GroupedQueue {
         `unknown state ${JSON.stringify(state)}; expected awaiting, deferred or inflight`,
       );
     }
-    const limit = opts.limit ?? LIST_DEFAULT_LIMIT;
-    if (!Number.isInteger(limit) || limit < 1) {
-      throw new RangeError(`list needs an integer limit >= 1 (got ${limit})`);
-    }
+    const limit = checkedLimit(opts.limit, "list");
     const after = parseCursor(opts.cursor ?? null);
     const [nextScore = "", nextId = "", ...fields] = await this.redis.gqListItems(
       this.prefix,
@@ -414,7 +529,7 @@ export class GroupedQueue {
         state,
         afterScore: after?.score ?? "",
         afterId: after?.id ?? "",
-        limit: Math.min(limit, LIST_MAX_LIMIT),
+        limit,
       }),
     );
     return {
@@ -491,6 +606,14 @@ const ITEM_STATES: ReadonlySet<string> = new Set(["awaiting", "deferred", "infli
 const LIST_DEFAULT_LIMIT = 100;
 const LIST_MAX_LIMIT = 1000;
 const FIELDS_PER_INFO = 9;
+
+function checkedLimit(value: number | undefined, method: string): number {
+  const limit = value ?? LIST_DEFAULT_LIMIT;
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError(`${method} needs an integer limit >= 1 (got ${limit})`);
+  }
+  return Math.min(limit, LIST_MAX_LIMIT);
+}
 
 // The cursor is `<score>:<id>`; the id may hold `:` itself, the score never does.
 function parseCursor(cursor: string | null): { score: string; id: string } | null {

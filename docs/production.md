@@ -201,11 +201,19 @@ same to every item in flight: the first `reap` after it returns them all.
   never reaches the `catch`. `reap` returns it with one more attempt and, on
   the last one, drops it (`dropped`), like an ordinary error.
 
-### Dropped items are gone
+### Dropped items go to the dead letter set
 
-There is no DLQ in this beta: a dropped item leaves the queue along with its
-payload. If it needs to be investigated or reprocessed, write it to your own
-database in the handler, on the last attempt:
+A dropped item, including one `reap` dropped because it crashed the process,
+goes to the queue's dead letter set: list it with `queue.listDropped`, put it
+back with `queue.retryDropped(id)`, delete it with `queue.purgeDropped`. The
+set is capped by `deadLetter: { maxCount, maxAgeMs }` (default 10,000 items
+and 7 days), oldest first, so under a failure storm the oldest dead letters
+go. Size the cap from the memory budget: a dead letter costs about what a
+waiting item does (see [Memory](#memory)), so 10,000 of them with a 200-byte
+payload are ~7 MB.
+
+If an item must outlive the cap, write it to your own database in the
+handler, on the last attempt:
 
 ```ts
 handler: async (item) => {
@@ -218,14 +226,20 @@ handler: async (item) => {
 },
 ```
 
-An item dropped by `reap` (the one that crashed the process) doesn't go
-through the handler; it shows up only in the `dropped` counter.
+An item dropped by `reap` doesn't go through the handler, so only the dead
+letter set (reason `reaped`) and the `dropped` counter record it.
 
 ### Sensitive data
 
 The payload is stored in plain text in Valkey, in the AOF and in snapshots.
 Use TLS and a password (or IAM) on Valkey, and prefer storing ids over storing
 message content or personal data.
+
+The dead letter set keeps a dropped item's payload and its last error as
+`name: message` (never the stack, the cause or other fields), for up to
+`maxAgeMs`. An error message can carry personal data (an exception that
+quotes the phone number): keep messages free of it, shorten `maxAgeMs`, or
+turn the set off with `deadLetter: false`.
 
 ## 5. Observing
 
@@ -238,6 +252,7 @@ having:
 | `dropped` rate     | > 0 sustained                                  | external service refusing, bad payload, item that crashes the process |
 | `reaped` rate      | > 0 sustained                                  | processes dying with items in flight (OOM, deploy without `stop`)     |
 | `stale` rate       | > 0                                            | short lease or blocked event loop                                     |
+| `deadLetters`      | near `deadLetter.maxCount`                     | drops outpace triage: the oldest dead letters are being trimmed       |
 | `inflight`         | near `processes × concurrency` for a long time | slow handler: more workers or more concurrency                        |
 | Valkey memory      | > 70% of `maxmemory`                           | backlog; `add` is going to fail with OOM                              |
 
@@ -372,7 +387,7 @@ blocking connection per shard. Check `maxclients` on each instance.
 - [ ] `on("error")` on every connection
 - [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs` < orchestrator deadline
 - [ ] Handler idempotent by `item.id`
-- [ ] Store the item on the last attempt, if it must not disappear
+- [ ] `deadLetter` caps sized for the memory budget, or the item stored on the last attempt if it must outlive them
 - [ ] `stats()` exported, alerts on delay and on `dropped`
 - [ ] TLS and password on Valkey; ids in the payload, not personal data
 - [ ] If one queue is past its ceiling: shards on separate instances, picked by a stable hash of the group
