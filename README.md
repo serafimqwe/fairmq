@@ -79,6 +79,20 @@ without scanning the queue, and `counters`: `done`, `dropped`, `retried`, `defer
 `reaped` and `stale`, which only grow (the Prometheus counter format; the
 rate is the derivative).
 
+`queue.get(id)` returns one item with its state (`awaiting`, `deferred`, or
+`inflight` with `leaseEndsAt`), or `null` once it left the queue;
+`queue.list(state, { cursor, limit })` pages through the items in one state,
+at most 1000 per call:
+
+```ts
+let cursor: string | null = null;
+do {
+  const page = await queue.list("inflight", { cursor, limit: 100 });
+  for (const item of page.items) console.log(item.id, item.group, item.leaseEndsAt);
+  cursor = page.cursor;
+} while (cursor !== null);
+```
+
 ## How the worker waits
 
 When idle, the worker waits on a `BZPOPMIN` of the queue's `wake` zset. `add`,
@@ -189,10 +203,18 @@ more attempt and, when the lease expires on the last one, drops it (`dropped`).
 The worker logs each retry, drop, lost lease and stuck connection through the
 `log` it receives (a `pino` works).
 
+To look at single items, without reading keys by hand: `queue.get(id)` gives the
+item (payload, group, sub, attempts, `enqueuedAt`, `readyAt`) and its state,
+decided by the server's clock: `awaiting`, `deferred`, or `inflight` with the
+lease end. `queue.list(state, { cursor, limit })` pages through one state in
+score order (ready at, or lease end), read-only and at most 1000 items per call.
+It is a live view, not a snapshot: an item that changes state between two pages
+may be missed or seen twice.
+
 Missing: nothing measures **slowness**: there is no handler duration or histogram.
 Whoever needs it measures inside the handler. The numbers are also for the whole
-queue, with no per-group breakdown; finding out which tenant is behind takes
-a manual query. There is no ready-made exporter: `stats()` is what a metrics
+queue, with no per-group breakdown; `list` does not filter by group, so finding
+out which tenant is behind means paging through it. There is no ready-made exporter: `stats()` is what a metrics
 endpoint would read.
 
 ## Examples
