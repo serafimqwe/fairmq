@@ -9,6 +9,8 @@ export interface GroupedLogFields {
   /** What the handler or Valkey threw, as it came. */
   err: unknown;
   itemId?: string;
+  /** The item's `group`, on every line about an item, to find a failing tenant by query. */
+  group?: string;
   attempts?: number;
 }
 
@@ -208,7 +210,10 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         .extend([...inFlight.values()])
         .then((lostIds) => {
           for (const id of lostIds) {
-            log.warn({ err: null, itemId: id }, "grouped lease lost");
+            log.warn(
+              { err: null, itemId: id, group: inFlight.get(id)?.group },
+              "grouped lease lost",
+            );
           }
         })
         .catch((error: unknown) => log.warn({ err: error }, "grouped lease renewal failed"));
@@ -237,7 +242,10 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     if (GroupedDefer.is(error)) {
       const countAttempt = error.opts.countAttempt === true;
       if (countAttempt && tries >= opts.maxAttempts) {
-        log.error({ err: error, itemId: item.id, attempts: tries }, "grouped item dropped");
+        log.error(
+          { err: error, itemId: item.id, group: item.group, attempts: tries },
+          "grouped item dropped",
+        );
         return finish(item, "dropped", error);
       }
       const { payload } = error.opts;
@@ -248,7 +256,10 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         payload === undefined ? { countAttempt } : { countAttempt, payload },
       );
       if (!moved) {
-        log.warn({ err: null, itemId: item.id }, "grouped lease lost before defer");
+        log.warn(
+          { err: null, itemId: item.id, group: item.group },
+          "grouped lease lost before defer",
+        );
         return { outcome: "lost", error, next: [] };
       }
       // Matches the counters: a defer that spends an attempt counts as `retried`.
@@ -256,15 +267,24 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     }
     const terminal = error instanceof Error && opts.isTerminal?.(error) === true;
     if (terminal || tries >= opts.maxAttempts) {
-      log.error({ err: error, itemId: item.id, attempts: tries }, "grouped item dropped");
+      log.error(
+        { err: error, itemId: item.id, group: item.group, attempts: tries },
+        "grouped item dropped",
+      );
       return finish(item, "dropped", error);
     }
-    log.warn({ err: error, itemId: item.id, attempts: tries }, "grouped item will retry");
+    log.warn(
+      { err: error, itemId: item.id, group: item.group, attempts: tries },
+      "grouped item will retry",
+    );
     const moved = await queue.fail(item.id, item.token, opts.backoffMs(tries), {
       countAttempt: true,
     });
     if (!moved) {
-      log.warn({ err: null, itemId: item.id }, "grouped lease lost before retry");
+      log.warn(
+        { err: null, itemId: item.id, group: item.group },
+        "grouped lease lost before retry",
+      );
       return { outcome: "lost", error, next: [] };
     }
     return { outcome: "retried", error, next: [] };
@@ -295,7 +315,10 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   }
 
   function lost(item: GroupedItem): void {
-    log.warn({ err: null, itemId: item.id }, "grouped lease lost; another worker owns the item");
+    log.warn(
+      { err: null, itemId: item.id, group: item.group },
+      "grouped lease lost; another worker owns the item",
+    );
   }
 
   function callHook(name: keyof GroupedWorkerHooks, item: GroupedItem, call: () => void): void {
@@ -308,7 +331,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   }
 
   function hookFailed(name: keyof GroupedWorkerHooks, item: GroupedItem, error: unknown): void {
-    log.warn({ err: error, itemId: item.id }, `grouped ${name} hook failed`);
+    log.warn({ err: error, itemId: item.id, group: item.group }, `grouped ${name} hook failed`);
   }
 
   async function run(item: GroupedItem): Promise<{ error: unknown } | null> {
@@ -334,7 +357,10 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         runMs = performance.now() - startedAt;
         settled = failure ? await settleFailure(item, failure.error) : await finish(item, "done");
       } catch (error) {
-        log.error({ err: error, itemId: item.id }, "grouped item bookkeeping failed");
+        log.error(
+          { err: error, itemId: item.id, group: item.group },
+          "grouped item bookkeeping failed",
+        );
         settled = { outcome: "lost", error: failure ? failure.error : error, next: [] };
       } finally {
         inFlight.delete(item.id);
