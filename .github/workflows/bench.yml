@@ -6,7 +6,7 @@ name: bench
 on:
   push:
     branches: [main]
-    paths: ["src/**", "bench/**", "package.json", "pnpm-lock.yaml"]
+    paths: ["src/**", "bench/**", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]
   schedule:
     - cron: "17 3 * * *" # nightly, 03:17 UTC
   workflow_dispatch:
@@ -39,15 +39,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # Valkey pinned to two cores, so the numbers don't move with whatever
-      # else the host is doing.
+      # else the host is doing. Same image and flags as bench/compose.yml.
       - name: start Valkey
         run: |
           docker run -d --rm --name "$VALKEY" --cpus 2 -p 127.0.0.1:6390:6379 \
-            valkey/valkey:8-alpine valkey-server --maxmemory-policy noeviction --save "" --appendonly no
+            valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f \
+            valkey-server --maxmemory 4gb --maxmemory-policy noeviction --save "" --appendonly no
           until docker exec "$VALKEY" valkey-cli ping | grep -q PONG; do sleep 0.2; done
 
-      # Three runs; the comparison uses the median of each metric.
-      - run: for i in 1 2 3; do pnpm bench "ci-$i"; done
+      # One session: fairqueue in 5 rounds per workload; the comparison uses each metric's median.
+      - run: pnpm bench --drivers fairqueue --out bench/results/ci
 
       - name: find the previous bench run on main
         id: previous
@@ -73,11 +74,9 @@ jobs:
       - name: compare with the previous run
         run: |
           set -o pipefail
-          shopt -s nullglob
-          args=(--current bench/results/ci-*.json)
-          baseline=(baseline/ci-*.json)
-          if [ ${#baseline[@]} -gt 0 ]; then args+=(--baseline "${baseline[@]}"); fi
-          pnpm exec tsx bench/compare.ts "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          args=(--current bench/results/ci)
+          if [ -d baseline ]; then args+=(--baseline baseline); fi
+          pnpm --filter fairqueue-bench compare "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Uploaded even when the comparison fails, so the numbers can be inspected;
       # only a successful run becomes the next baseline.
@@ -85,7 +84,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-results
-          path: bench/results/ci-*.json
+          path: bench/results/ci/
           retention-days: 90
 
       - if: always()

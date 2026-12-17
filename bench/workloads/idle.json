@@ -1,0 +1,10 @@
+{
+  "key": "idle",
+  "title": "4 processes × 64 idle for 5 s",
+  "requires": [],
+  "queue": { "ordered": false, "leaseMs": 30000 },
+  "workers": { "processes": 4, "concurrency": 64, "workMs": 0 },
+  "items": { "count": 0, "groups": 1 },
+  "feed": { "mode": "backlog" },
+  "durationMs": 5000
+}

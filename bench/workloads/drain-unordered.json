@@ -1,0 +1,9 @@
+{
+  "key": "drain-unordered",
+  "title": "100k unordered items, 1,000 groups, 4 processes × 64",
+  "requires": [],
+  "queue": { "ordered": false, "leaseMs": 30000 },
+  "workers": { "processes": 4, "concurrency": 64, "workMs": 1 },
+  "items": { "count": 100000, "groups": 1000 },
+  "feed": { "mode": "backlog" }
+}

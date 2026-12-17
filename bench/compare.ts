@@ -1,115 +1,114 @@
 /**
- * Compares medians against a baseline; exits 1 on a regression or any correctness failure.
- *   pnpm exec tsx bench/compare.ts --current run-1.json … [--baseline base-1.json …]
+ * Compares one driver's medians against a baseline session; exits 1 on a regression or any
+ * correctness failure. Arguments are session directories (or run files).
+ *   pnpm --filter fairqueue-bench compare --current results/ci [--baseline baseline] [--driver fairqueue]
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { median } from "./lib/metrics.js";
+import { RESULT_SCHEMA } from "./lib/session.js";
+import type { RunResult, SupportedResult } from "./lib/session.js";
+import { HEADLINE } from "./lib/summary.js";
 
-interface Result {
-  key: string;
-  title: string;
-  items: number;
-  itemsPerSecond: number;
-  valkeyCpuMsPer1k: number;
-  scriptsPerItem: number;
-  lateness?: { p99: number };
-  orderViolations?: number;
-  groupRate?: { target: number; avg: number };
-}
+/** How much worse than the baseline's median a metric may get before CI fails. */
+const TOLERANCE: Record<string, number> = {
+  "items/s": 0.15,
+  "Valkey CPU ms / 1k items": 0.15,
+  "Valkey commands / item": 0.1,
+  "scripts / item": 0.1,
+  "latency p99 (ms)": 1,
+};
 
-const METRICS: Array<{
-  name: string;
-  read: (r: Result) => number | undefined;
-  worse: "lower" | "higher";
-  tolerance: number;
-}> = [
-  { name: "items/s", read: (r) => r.itemsPerSecond, worse: "lower", tolerance: 0.15 },
-  {
-    name: "Valkey CPU ms / 1k items",
-    read: (r) => r.valkeyCpuMsPer1k,
-    worse: "higher",
-    tolerance: 0.15,
+/** Latency gates only where it is the workload's point; a drain's latency is its backlog's age. */
+const LATENCY_WORKLOADS = new Set(["delayed"]);
+
+const { values } = parseArgs({
+  options: {
+    current: { type: "string", multiple: true, default: [] },
+    baseline: { type: "string", multiple: true, default: [] },
+    driver: { type: "string", default: "fairqueue" },
   },
-  { name: "scripts / item", read: (r) => r.scriptsPerItem, worse: "higher", tolerance: 0.1 },
-  {
-    name: "deferred lateness p99 (ms)",
-    read: (r) => r.lateness?.p99,
-    worse: "higher",
-    tolerance: 1,
-  },
-];
+});
 
-function parseArgs(argv: Array<string>): { current: Array<string>; baseline: Array<string> } {
-  const out = { current: [] as Array<string>, baseline: [] as Array<string> };
-  let side: keyof typeof out | null = null;
-  for (const arg of argv) {
-    if (arg === "--current" || arg === "--baseline") {
-      side = arg.slice(2) as keyof typeof out;
-    } else if (side) {
-      out[side].push(arg);
+// pnpm runs the script from bench/; relative paths mean the caller's directory.
+const callerDir = process.env.INIT_CWD ?? process.cwd();
+
+function runFiles(relative: string): Array<string> {
+  const target = path.resolve(callerDir, relative);
+  if (!statSync(target, { throwIfNoEntry: false })?.isDirectory()) {
+    return target.endsWith(".json") ? [target] : [];
+  }
+  return readdirSync(target, { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => path.join(target, f));
+}
+
+/** Supported runs of `driver` by workload; files from another layout (env.json, old runs) are skipped. */
+function load(targets: Array<string>, driver: string): Map<string, Array<SupportedResult>> {
+  const byWorkload = new Map<string, Array<SupportedResult>>();
+  for (const file of targets.flatMap(runFiles)) {
+    const r = JSON.parse(readFileSync(file, "utf8")) as RunResult;
+    if (r.schema !== RESULT_SCHEMA || r.driver !== driver || !r.supported) {
+      continue;
     }
+    byWorkload.set(r.workload, [...(byWorkload.get(r.workload) ?? []), r]);
   }
-  return out;
+  return byWorkload;
 }
 
-function load(files: Array<string>): Map<string, Array<Result>> {
-  const byKey = new Map<string, Array<Result>>();
-  for (const file of files) {
-    for (const r of JSON.parse(readFileSync(file, "utf8")) as Array<Result>) {
-      byKey.set(r.key, [...(byKey.get(r.key) ?? []), r]);
-    }
-  }
-  return byKey;
+function medianOf(
+  runs: Array<SupportedResult> | undefined,
+  read: (r: SupportedResult) => number | null | undefined,
+): number | undefined {
+  return median((runs ?? []).flatMap((r) => (typeof read(r) === "number" ? [read(r)!] : [])));
 }
 
-function median(values: Array<number>): number | undefined {
-  if (values.length === 0) {
-    return undefined;
-  }
-  const sorted = values.toSorted((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
+const current = load(values.current, values.driver);
+const baseline = load(values.baseline, values.driver);
+if (current.size === 0) {
+  console.log(`No ${values.driver} runs in ${values.current.join(", ") || "(no --current)"}.`);
+  process.exit(1);
 }
-
-function medianOf(runs: Array<Result> | undefined, read: (r: Result) => number | undefined) {
-  return median((runs ?? []).map(read).filter((v): v is number => v !== undefined));
-}
-
-const args = parseArgs(process.argv.slice(2));
-const current = load(args.current);
-const baseline = load(args.baseline);
 const failures: Array<string> = [];
-const lines = ["| Scenario | Metric | Baseline | Current | Change |", "|---|---|---:|---:|---:|"];
+const lines = ["| Workload | Metric | Baseline | Current | Change |", "|---|---|---:|---:|---:|"];
 
-for (const [key, runs] of current) {
-  const perItem = runs.some((r) => r.items > 0);
-  for (const m of METRICS) {
-    if (!perItem) {
+for (const [workload, runs] of current) {
+  for (const m of HEADLINE) {
+    const tolerance = TOLERANCE[m.name];
+    const isLatency = m.name.startsWith("latency");
+    if (tolerance === undefined || (isLatency && !LATENCY_WORKLOADS.has(workload))) {
       continue;
     }
     const now = medianOf(runs, m.read);
     if (now === undefined) {
       continue;
     }
-    const before = medianOf(baseline.get(key), m.read);
+    const before = medianOf(baseline.get(workload), m.read);
     let change = "";
     if (before !== undefined && before > 0) {
       const delta = (now - before) / before;
-      const regressed = m.worse === "lower" ? delta < -m.tolerance : delta > m.tolerance;
+      const regressed = m.worse === "lower" ? delta < -tolerance : delta > tolerance;
       change = `${delta >= 0 ? "+" : ""}${(delta * 100).toFixed(1)}%${regressed ? " ❌" : ""}`;
       if (regressed) {
-        failures.push(`${key}: ${m.name} ${change}`);
+        failures.push(`${workload}: ${m.name} ${change}`);
       }
     }
     lines.push(
-      `| ${key} | ${m.name} | ${before?.toFixed(2) ?? "—"} | ${now.toFixed(2)} | ${change} |`,
+      `| ${workload} | ${m.name} | ${before?.toFixed(2) ?? "—"} | ${now.toFixed(2)} | ${change} |`,
     );
   }
   for (const r of runs) {
-    if ((r.orderViolations ?? 0) > 0) {
-      failures.push(`${key}: ${r.orderViolations} order violations`);
+    if (!r.complete) {
+      failures.push(`${workload} round ${r.round}: ${r.items} of ${r.produced} items done`);
     }
-    if (r.groupRate && r.groupRate.avg < r.groupRate.target * 0.95) {
-      failures.push(`${key}: group rate ${r.groupRate.avg}/s against ${r.groupRate.target}/s`);
+    if ((r.orderViolations ?? 0) > 0) {
+      failures.push(`${workload} round ${r.round}: ${r.orderViolations} order violations`);
+    }
+    if (r.rate && r.rate.avg < r.rate.target * 0.95) {
+      failures.push(
+        `${workload} round ${r.round}: group rate ${r.rate.avg}/s against ${r.rate.target}/s`,
+      );
     }
   }
 }

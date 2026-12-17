@@ -1,0 +1,9 @@
+{
+  "key": "delayed",
+  "title": "3,000 items delayed 0 to 1 s arriving over 3 s, idle workers",
+  "requires": ["delay"],
+  "queue": { "ordered": false, "leaseMs": 30000 },
+  "workers": { "processes": 4, "concurrency": 16, "workMs": 0 },
+  "items": { "count": 3000, "groups": 300, "delayMs": [0, 999] },
+  "feed": { "mode": "live", "perTick": 10, "tickMs": 10 }
+}

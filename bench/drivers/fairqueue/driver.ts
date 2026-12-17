@@ -1,0 +1,102 @@
+/** fairqueue, the library under test: the commit checked out, through the `workspace:*` link. */
+import { readFileSync } from "node:fs";
+import { Redis } from "ioredis";
+import {
+  defineGroupedCommands,
+  GroupedQueue,
+  loadGroupedScripts,
+  startGroupedWorker,
+} from "@jacksonserafim/fairqueue";
+import type { GroupedQueueOptions, GroupedRedis } from "@jacksonserafim/fairqueue";
+import { decodePayload, encodePayload } from "../payload.js";
+import type { Driver, QueueSpec } from "../types.js";
+import { FAIRQUEUE_CONFIG } from "./config.js";
+
+const DOCS = "https://github.com/serafimqwe/fairqueue#readme";
+
+function packageVersion(): string {
+  const url = new URL("../../../package.json", import.meta.url);
+  // SAFETY: the repository root's package.json is fairqueue's.
+  return (JSON.parse(readFileSync(url, "utf8")) as { version: string }).version;
+}
+
+function queueOptions(spec: QueueSpec): GroupedQueueOptions {
+  const options: GroupedQueueOptions = {
+    name: spec.name,
+    ordered: spec.ordered,
+    leaseMs: spec.leaseMs,
+  };
+  if (spec.ratePerSecond !== undefined) {
+    options.ratePerSecond = spec.ratePerSecond;
+    options.burst = spec.burst ?? 1;
+  }
+  return options;
+}
+
+async function connect(url: string): Promise<GroupedRedis> {
+  const redis = defineGroupedCommands(new Redis(url));
+  await loadGroupedScripts(redis);
+  return redis;
+}
+
+const driver: Driver = {
+  name: "fairqueue",
+  version: packageVersion(),
+  supports: new Set(["groups", "ordered", "groupRate", "delay"]),
+  docs: {
+    groups: DOCS,
+    ordered: DOCS,
+    groupRate: DOCS,
+    delay: DOCS,
+    batchAdd: "https://github.com/serafimqwe/fairqueue/issues/23",
+  },
+
+  async producer(config) {
+    const redis = await connect(config.url);
+    const queue = new GroupedQueue(redis, queueOptions(config.queue));
+    return {
+      async produce(items) {
+        await Promise.all(
+          items.map((item) =>
+            queue.add({
+              id: item.id,
+              group: item.group,
+              sub: item.sub,
+              payload: encodePayload(item),
+              delayMs: item.delayMs,
+            }),
+          ),
+        );
+      },
+      async close() {
+        await redis.quit();
+      },
+    };
+  },
+
+  async work(config, handle) {
+    const redis = await connect(config.url);
+    const queue = new GroupedQueue(redis, queueOptions(config.queue));
+    const blocking = new Redis(config.url, { maxRetriesPerRequest: null });
+    const worker = startGroupedWorker({
+      queue,
+      blocking,
+      concurrency: config.concurrency,
+      maxAttempts: FAIRQUEUE_CONFIG.maxAttempts,
+      backoffMs: () => FAIRQUEUE_CONFIG.backoffMs,
+      log: {
+        warn: (fields, msg) => console.warn(msg, String(fields.err)),
+        error: (fields, msg) => console.error(msg, String(fields.err)),
+      },
+      handler: (item) => handle(decodePayload(item.payload, item)),
+    });
+    return {
+      async stop() {
+        await worker.stop();
+        await Promise.all([blocking.quit(), redis.quit()]);
+      },
+    };
+  },
+};
+
+export default driver;

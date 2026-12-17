@@ -1,0 +1,10 @@
+{
+  "key": "group-rate",
+  "title": "20 groups at 30/s with burst 2, full queue, 6 s",
+  "requires": ["groups", "groupRate"],
+  "queue": { "ordered": false, "leaseMs": 30000, "ratePerSecond": 30, "burst": 2 },
+  "workers": { "processes": 2, "concurrency": 32, "workMs": 1 },
+  "items": { "count": 10000, "groups": 20 },
+  "feed": { "mode": "backlog" },
+  "durationMs": 6000
+}

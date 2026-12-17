@@ -1,0 +1,65 @@
+# Valkey, the worker processes and the orchestrator, each on its own cores (fairness rule 3).
+# The defaults suit an 8-core laptop; on the reference machine, set the cpusets in the environment.
+#   BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml run --rm bench [--rounds 5 …]
+# Docker on macOS runs in a VM: `cpuset` pins to the VM's vCPUs, so pinning there is best-effort.
+name: fairqueue-bench
+
+services:
+  valkey:
+    # valkey/valkey:8-alpine, pinned by digest so every session runs the same server.
+    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
+    command:
+      - valkey-server
+      - --maxmemory
+      - ${BENCH_VALKEY_MAXMEMORY:-4gb}
+      - --maxmemory-policy
+      - noeviction
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    cpuset: ${BENCH_VALKEY_CPUS:-0-1}
+    ports:
+      - 127.0.0.1:${BENCH_VALKEY_PORT:-6390}:6379
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 1s
+      retries: 30
+
+  bench:
+    # node:22-bookworm-slim, pinned by digest; Debian ships `taskset`, which pins the workers.
+    image: node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+    profiles: [bench]
+    depends_on:
+      valkey:
+        condition: service_healthy
+    cpuset: ${BENCH_CLIENT_CPUS:-2-7}
+    working_dir: /repo
+    environment:
+      REDIS_URL: redis://valkey:6379
+      BENCH_VALKEY_CPUS: ${BENCH_VALKEY_CPUS:-0-1}
+      BENCH_WORKER_CPUS: ${BENCH_WORKER_CPUS:-2-5}
+      BENCH_ORCHESTRATOR_CPUS: ${BENCH_ORCHESTRATOR_CPUS:-6-7}
+      # The image has no git, and a worktree's .git points outside the mount.
+      BENCH_GIT_SHA: ${BENCH_GIT_SHA:-}
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      # Inside the node_modules volume: same filesystem, so pnpm can hard-link, and kept between runs.
+      npm_config_store_dir: /repo/node_modules/.pnpm-store
+      # No TTY to confirm with when a volume's node_modules must be rebuilt.
+      CI: "true"
+    volumes:
+      - ..:/repo
+      # The host's node_modules hold binaries for the host's OS; the container installs its own.
+      - node_modules:/repo/node_modules
+      - bench_node_modules:/repo/bench/node_modules
+      - docs_node_modules:/repo/docs/node_modules
+    entrypoint:
+      - sh
+      - -c
+      - corepack enable && pnpm install --frozen-lockfile --filter fairqueue-bench... && pnpm --filter fairqueue-bench bench "$@"
+      - bench
+
+volumes:
+  node_modules:
+  bench_node_modules:
+  docs_node_modules:
