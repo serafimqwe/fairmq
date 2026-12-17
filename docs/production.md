@@ -264,8 +264,10 @@ turn the set off with `deadLetter: false`.
 
 ## 5. Observing
 
-`queue.stats()` is O(1): call it every 10–30 s and export it. Alerts worth
-having:
+`queue.stats()` is O(1): call it every 10–30 s and export it. The
+OpenTelemetry adapter (`@jacksonserafim/fairqueue/otel`) does it for you; the
+[metrics reference](metrics.md) lists its instruments and has these alerts
+in PromQL. Alerts worth having:
 
 | Signal             | Alert when                                     | Usually means                                                         |
 | ------------------ | ---------------------------------------------- | --------------------------------------------------------------------- |
@@ -446,7 +448,7 @@ blocking connection per shard. Check `maxclients` on each instance.
 - [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs` < orchestrator deadline
 - [ ] Handler idempotent by `item.id`
 - [ ] `deadLetter` caps sized for the memory budget, or the item stored on the last attempt if it must outlive them
-- [ ] `stats()` exported, alerts on delay and on `dropped` (with `paused`
-      and `pausedAll` next to the delay)
+- [ ] `stats()` exported (`instrumentQueue` in one process), alerts on delay
+      and on `dropped` (with `paused` and `pausedAll` next to the delay)
 - [ ] TLS and password on Valkey; ids in the payload, not personal data
 - [ ] If one queue is past its ceiling: shards on separate instances, picked by a stable hash of the group

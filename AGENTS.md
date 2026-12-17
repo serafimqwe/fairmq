@@ -131,7 +131,12 @@ Each step ends in a state you can check.
 
 6. **Observe.** Export `queue.stats()` every 10–30 s; alert on
    `oldestAwaitingMs` and on the rate of `counters.dropped`; `deadLetters`
-   is how many dropped items wait in the dead letter set.
+   is how many dropped items wait in the dead letter set. With
+   OpenTelemetry, use `@jacksonserafim/fairqueue/otel` (install
+   `@opentelemetry/api`): `instrumentQueue(queue, { meter })` in exactly one
+   process per queue, and `combineHooks(workerMetrics(queue, { meter,
+   concurrency }), yourHooks)` in every worker. Instruments and PromQL
+   alerts: [docs/metrics.md](docs/metrics.md).
 
 The integration is ready when all six steps hold and every item of the
 "Short checklist" in [docs/production.md](docs/production.md) is ticked.

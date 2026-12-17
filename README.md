@@ -289,10 +289,16 @@ Hooks are synchronous and run on the item's path, so keep them cheap; one that
 throws is logged and doesn't change the item's outcome. `combineHooks(mine,
 adapter)` runs several sets.
 
-Missing: apart from `groupsWaiting` and `groupStats`, the numbers are for the
-whole queue, and `list` does not filter by group. There is no ready-made
-exporter: `stats()`, `groupsWaiting()` and the hooks are what a metrics
-endpoint would read.
+**OpenTelemetry:** `@jacksonserafim/fairqueue/otel` exports all of the above
+as `fairqueue.*` instruments, with `@opentelemetry/api` as an optional peer
+dependency. `instrumentQueue(queue, { meter })` runs in one process per queue
+(the queue-wide numbers and the groups waiting longest);
+`workerMetrics(queue, { meter, concurrency })` gives every worker hooks for
+item wait, duration and slots. The [metrics reference](docs/metrics.md) lists
+every instrument, its stability and the alerts in PromQL. No dashboards ship.
+
+Missing: apart from `groupsWaiting`, `groupStats` and the optional
+`group_label`, the numbers are for the whole queue, and `list` does not filter by group.
 
 ## Examples
 
