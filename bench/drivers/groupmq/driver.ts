@@ -2,10 +2,10 @@
  * GroupMQ (https://github.com/Openpanel-dev/groupmq): per-group FIFO on Redis, one job in flight
  * per `groupId`. The mapping from fairqueue's group and sub, and every setting, are in `README.md`.
  */
-import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { Redis } from "ioredis";
+import type { Redis } from "ioredis";
 import { Queue, Worker } from "groupmq";
+import { connectRedis } from "../connection.js";
 import { decodePayload, encodePayload } from "../payload.js";
 import type { BenchItem, Driver, HandledItem, QueueSpec } from "../types.js";
 import { GROUPMQ_CONFIG } from "./config.js";
@@ -66,10 +66,7 @@ const driver: Driver = {
   },
 
   async producer(config) {
-    // The connection settings every driver shares; without an offline queue, wait until it is ready.
-    const redis = new Redis(config.url, { enableOfflineQueue: false, maxRetriesPerRequest: 1 });
-    await once(redis, "ready");
-    const queue = queueFor(redis, config.queue);
+    const queue = queueFor(await connectRedis(config.url, "producer"), config.queue);
     return {
       async produce(items) {
         await Promise.all(
@@ -90,8 +87,8 @@ const driver: Driver = {
   },
 
   async work(config, handle) {
-    // Shared by every driver's worker, and what GroupMQ's docs use for theirs.
-    const queue = queueFor(new Redis(config.url, { maxRetriesPerRequest: null }), config.queue);
+    // GroupMQ duplicates this connection for its blocking calls, keeping the same options.
+    const queue = queueFor(await connectRedis(config.url, "worker"), config.queue);
     const worker = new Worker<string>({
       queue,
       concurrency: config.concurrency,
