@@ -77,7 +77,8 @@ await worker.stop();
 `oldestAwaitingMs` and `groups`, read from counters kept up to date by every operation,
 without scanning the queue, and `counters`: `done`, `dropped`, `retried`, `deferred`,
 `reaped` and `stale`, which only grow (the Prometheus counter format; the
-rate is the derivative).
+rate is the derivative), and `deadLetters`, how many dropped items the dead
+letter set holds now.
 
 `queue.get(id)` returns one item with its state (`awaiting`, `deferred`, or
 `inflight` with `leaseEndsAt`), or `null` once it left the queue;
@@ -157,13 +158,32 @@ what would stop the whole group at once.
 
 ### Dead letter queue (DLQ)
 
-**Not covered.** An item that runs out of attempts (or that `isTerminal`
-rejects) leaves the queue **deleted, payload included**. What remains is the log
-(`grouped item dropped`, with the id, the attempts and the error) and the
-`dropped` counter. There is nowhere to inspect the item afterwards and no way to reprocess it. Until
-there is a DLQ, whoever needs this writes the item to their own database before
-giving up: in the handler, upon recognizing the last attempt
-(`item.attempts + 1 >= maxAttempts`).
+**Covered.** An item that runs out of attempts, that `isTerminal` rejects, or
+whose lease expires on its last attempt (`reap`) leaves the queue for the dead
+letter set, with its payload, group, sub, attempts, when it was dropped, the
+reason (`attempts`, `terminal` or `reaped`) and the last error as a short
+`name: message` string, cut to 200 characters. The `dropped` counter counts
+it as before.
+
+```ts
+const page = await queue.listDropped({ cursor: null, limit: 100 }); // oldest drop first
+for (const dead of page.items) console.log(dead.id, dead.reason, dead.error);
+await queue.retryDropped("msg-42"); // back to the queue as a new arrival, attempts reset
+await queue.purgeDropped({ olderThanMs: 24 * 3600 * 1000 }); // returns how many it deleted
+```
+
+`retryDropped` returns `false` for an id that is not in the set, and throws
+if an item with that id was added again meanwhile: `add` is idempotent by
+id, so the two can't both be in the queue. A new drop of the same id
+replaces its dead letter.
+
+The set is capped, because Valkey runs `noeviction` and a failure storm must
+not fill it: `deadLetter: { maxCount, maxAgeMs }` on the queue, by default
+10,000 items and 7 days. Each drop trims the oldest past either cap, a few at
+a time, and so does each `reap` interval, so the age cap holds without new
+drops. `deadLetter: false` deletes a dropped item, payload included, as
+before. The dead letters keep the payload and an error message: see
+"Sensitive data" in [Going to production](docs/production.md).
 
 ### Stalled jobs: the worker died mid-job
 
@@ -198,7 +218,8 @@ more attempt and, when the lease expires on the last one, drops it (`dropped`).
   the oldest one has been waiting, the queue's lag);
 - **failing:** the `retried`, `dropped`, `reaped` and `stale` counters, which
   only grow, along with `done` and `deferred`. The rate is the derivative, as with a
-  Prometheus counter.
+  Prometheus counter. `deadLetters` is how many dropped items are kept now
+  (`queue.listDropped` lists them).
 
 The worker logs each retry, drop, lost lease and stuck connection through the
 `log` it receives (a `pino` works).
@@ -443,6 +464,5 @@ in the [CHANGELOG](CHANGELOG.md).
 Still missing:
 
 - `pause(group, until)`, for breaker and `Retry-After`;
-- DLQ: keep the dropped item with the last error, list and reprocess;
 - per-group numbers in `stats()`;
 - cluster-mode client (ioredis `Cluster`).

@@ -31,6 +31,13 @@ export {
   type GroupedWorkerHooks,
   type GroupedWorkerOptions,
 } from "./worker.js";
+export type {
+  GroupedDeadLetterOptions,
+  GroupedDropInfo,
+  GroupedDroppedItem,
+  GroupedDroppedPage,
+  GroupedDropReason,
+} from "./dead-letter.js";
 export { createMicroBatcher, type MicroBatcher } from "./batcher.js";
 export {
   BudgetExceededError,

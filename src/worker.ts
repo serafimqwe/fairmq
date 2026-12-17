@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Redis } from "ioredis";
+import type { GroupedDropInfo } from "./dead-letter.js";
 import type { GroupedItem, GroupedOutcome, GroupedPoll, GroupedQueue } from "./queue.js";
 
 /** What the worker puts in a log line. */
@@ -28,8 +29,8 @@ export interface GroupedStartEvent {
 }
 
 /**
- * How an item left the handler: `done` and `dropped` left the queue; `retried` (attempt
- * counted) and `deferred` went back; `lost`: another worker or the reaper has it now.
+ * How an item left the handler: `done` left the queue; `dropped` went to the dead letter set;
+ * `retried` (attempt counted) and `deferred` went back; `lost`: another worker or the reaper has it.
  */
 export type GroupedSettledOutcome = "done" | "retried" | "deferred" | "dropped" | "lost";
 
@@ -93,7 +94,7 @@ export interface GroupedWorkerOptions extends GroupedWorkerHooks {
   backoffMs: (attempts: number) => number;
   handler: (item: GroupedItem) => Promise<void>;
   log: GroupedLogger;
-  /** `true` drops the item now, without spending the remaining attempts. */
+  /** `true` drops the item now, to the dead letter set, without spending the remaining attempts. */
   isTerminal?: (err: Error) => boolean;
   /** Maximum idle wait, in seconds, with nothing marked (default 5). */
   idleWaitSeconds?: number;
@@ -246,7 +247,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
           { err: error, itemId: item.id, group: item.group, attempts: tries },
           "grouped item dropped",
         );
-        return finish(item, "dropped", error);
+        return finish(item, "dropped", error, { reason: "attempts", error });
       }
       const { payload } = error.opts;
       const moved = await queue.fail(
@@ -271,7 +272,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         { err: error, itemId: item.id, group: item.group, attempts: tries },
         "grouped item dropped",
       );
-      return finish(item, "dropped", error);
+      return finish(item, "dropped", error, { reason: terminal ? "terminal" : "attempts", error });
     }
     log.warn(
       { err: error, itemId: item.id, group: item.group, attempts: tries },
@@ -294,6 +295,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     item: GroupedItem,
     outcome: GroupedOutcome,
     error?: unknown,
+    drop?: GroupedDropInfo,
   ): Promise<Settled> {
     const settled = (acked: boolean, next: Array<GroupedItem>): Settled => {
       if (!acked) {
@@ -302,12 +304,12 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       return { outcome: acked ? outcome : "lost", error, next };
     };
     if (!running) {
-      return settled(await queue.ack(item.id, item.token, outcome), []);
+      return settled(await queue.ack(item.id, item.token, outcome, drop), []);
     }
     const extraSlots = Math.max(0, freeSlots());
     slotsPromisedToPoll += extraSlots;
     try {
-      const poll = await queue.ackAndPoll(item.id, item.token, extraSlots + 1, outcome);
+      const poll = await queue.ackAndPoll(item.id, item.token, extraSlots + 1, outcome, drop);
       return settled(poll.acked, poll.items);
     } finally {
       slotsPromisedToPoll -= extraSlots;
