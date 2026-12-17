@@ -157,5 +157,9 @@ The integration is ready when all six steps hold and every item of the
 - **Inspecting or reprocessing dropped items**: `queue.listDropped`,
   `queue.retryDropped(id)`, `queue.purgeDropped({ olderThanMs })`; "Dead
   letter queue (DLQ)" in the README.
-- **What does not exist yet** (`pause`, cluster, priority, cron):
+- **Stopping a group while its service is down** (a breaker, an
+  operator's brake): `queue.pause(group, untilMs?)` / `resume`, or
+  `pauseAll` / `resumeAll` for the whole queue; "Pausing a group or the
+  queue" in the README.
+- **What does not exist yet** (cluster, priority, cron):
   "What the queue covers" and "Status" in the README.

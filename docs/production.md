@@ -257,8 +257,40 @@ having:
 | Valkey memory      | > 70% of `maxmemory`                           | backlog; `add` is going to fail with OOM                              |
 
 When `oldestAwaitingMs` fires, `queue.groupsWaiting(10)` names the groups
-behind and whether they wait for a worker (`ready`) or for their rate
-(`rate-limited`).
+behind and whether they wait for a worker (`ready`), for their rate
+(`rate-limited`) or for a pause to end (`paused`). A paused group's items
+keep aging, so a long pause trips this alert by design; export
+`stats().paused` and `pausedAll` next to it so the alert says why.
+
+### Emergency brake and circuit breaker
+
+When the service behind a group is down, every item of the group would
+spend its attempts one by one and end up dropped. Pause the group instead:
+
+```ts
+handler: async (item) => {
+  try {
+    await send(item);
+  } catch (err) {
+    if (err instanceof ServiceDownError) {
+      // Open the breaker: the group waits 30 s, no attempts spent by the items behind it.
+      await queue.pause(item.group, Date.now() + 30_000);
+      throw new GroupedDefer(0);
+    }
+    throw err;
+  }
+},
+```
+
+- With an `untilMs`, the group comes back on its own (the half-open probe
+  is simply the next item); without one, it stays paused until someone calls
+  `resume`. Prefer an end: a pause with no end that nobody resumes holds
+  the group forever.
+- `untilMs` is compared with Valkey's clock: keep hosts on NTP.
+- `pauseAll()` is the brake for the whole queue (a bad deploy of the
+  handler, an incident on a shared dependency). Items in flight finish;
+  nothing new starts until `resumeAll()` or the `untilMs`.
+- `resume` and `resumeAll` wake an idle worker at once.
 
 The counters only grow (Prometheus counter format); the rate is the
 derivative. For latency, record the worker's `onSettled` hook: `waitMs` (time
@@ -388,6 +420,7 @@ blocking connection per shard. Check `maxclients` on each instance.
 - [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs` < orchestrator deadline
 - [ ] Handler idempotent by `item.id`
 - [ ] `deadLetter` caps sized for the memory budget, or the item stored on the last attempt if it must outlive them
-- [ ] `stats()` exported, alerts on delay and on `dropped`
+- [ ] `stats()` exported, alerts on delay and on `dropped` (with `paused`
+      and `pausedAll` next to the delay)
 - [ ] TLS and password on Valkey; ids in the payload, not personal data
 - [ ] If one queue is past its ceiling: shards on separate instances, picked by a stable hash of the group

@@ -78,7 +78,8 @@ await worker.stop();
 without scanning the queue, and `counters`: `done`, `dropped`, `retried`, `deferred`,
 `reaped` and `stale`, which only grow (the Prometheus counter format; the
 rate is the derivative), and `deadLetters`, how many dropped items the dead
-letter set holds now.
+letter set holds now. `paused` and `pausedAll` say what
+[pause](#pausing-a-group-or-the-queue) holds.
 
 `queue.get(id)` returns one item with its state (`awaiting`, `deferred`, or
 `inflight` with `leaseEndsAt`), or `null` once it left the queue;
@@ -152,9 +153,10 @@ service only to back off afterwards. A `429` with `Retry-After` becomes
 `throw new GroupedDefer(ms)`: the item goes back to the queue without spending an
 attempt.
 
-Missing: there is no circuit breaker. If the service goes down, each item spends its
-attempts on its own. The `pause(group, until)` planned in [Status](#status) is
-what would stop the whole group at once.
+When the service goes down, `queue.pause(group, untilMs)` stops the whole group
+at once instead of letting each item spend its attempts on its own; see
+[Pausing a group or the queue](#pausing-a-group-or-the-queue). The breaker
+itself (when to open, when to probe) is yours: fairqueue gives the brake.
 
 ### Dead letter queue (DLQ)
 
@@ -216,6 +218,8 @@ more attempt and, when the lease expires on the last one, drops it (`dropped`).
 - **pending:** `awaiting` (ready), `deferred` (deferred), `inflight` (in
   flight), `groups` (groups with work) and `oldestAwaitingMs` (how long
   the oldest one has been waiting, the queue's lag);
+- **held:** `paused` (groups paused by `pause`) and `pausedAll` (`pauseAll`
+  in effect);
 - **failing:** the `retried`, `dropped`, `reaped` and `stale` counters, which
   only grow, along with `done` and `deferred`. The rate is the derivative, as with a
   Prometheus counter. `deadLetters` is how many dropped items are kept now
@@ -242,6 +246,9 @@ clock in O(log G + n), so it is cheap enough to export next to `stats()`:
 - `state: "rate-limited"`: the group waits for its bucket's next token;
   `waitingMs` is the time until that token. A group stuck here means its
   rate is too low for what it receives.
+- `state: "paused"`: someone called `pause`; `waitingMs` is the time until
+  it ends, `-1` when it lasts until `resume`. Paused groups come after the
+  others. `pauseAll` doesn't change the states: read `stats().pausedAll`.
 
 It measures the wait for a **turn**, not the age of the group's oldest item:
 a group served a moment ago shows a short wait even with an old backlog
@@ -337,6 +344,41 @@ for (const s of slices) await queues[s.name].setGroupRate(phone, s);
 
 Example 7 is that loop: a phone number's limit comes from outside, is divided and
 applied, and the phone number's throughput changes the next second.
+
+## Pausing a group or the queue
+
+The operator's brake and the base for a circuit breaker: when the service
+behind a group is down, pause the group instead of letting each item spend
+its attempts.
+
+```ts
+await queue.pause("phone-a", Date.now() + 60_000); // back on its own in a minute
+await queue.pause("phone-b"); // until resume
+await queue.resume("phone-b"); // true if it was paused
+
+await queue.pauseAll(); // the whole queue, until resumeAll (or pauseAll(untilMs))
+await queue.resumeAll();
+```
+
+- `claim` skips a paused group without spending its bucket's tokens; the
+  other groups keep flowing. Items in flight finish normally and their
+  leases are untouched; `add` still queues, and `get`/`list` show the items
+  as `awaiting`.
+- `untilMs` is epoch ms on Valkey's clock. The group comes back on its own
+  then, and an idle worker wakes for it: no operator, no poll interval.
+  `resume`, `resumeAll` and a pause whose `untilMs` already passed wake an
+  idle worker at once.
+- On resume, the group re-enters the rotation at its oldest due item, so
+  the group that waited through the pause is served first.
+- Pausing again replaces the end. `pauseAll` and a group's own pause are
+  independent: `resumeAll` leaves paused groups paused.
+- `oldestAwaitingMs` keeps counting a paused group's items: it is the
+  queue's lag, and a pause is lag. `groupsWaiting` names those groups with
+  `state: "paused"`.
+
+The cost: `claim` reads one key per call for `pauseAll`, and scheduling a
+group (an `add`, a retry, the next item of an ordered subgroup) reads its
+pause, one O(1) lookup. `claim` never scans the paused groups.
 
 ## Sizing the burst
 
@@ -463,6 +505,5 @@ in the [CHANGELOG](CHANGELOG.md).
 
 Still missing:
 
-- `pause(group, until)`, for breaker and `Retry-After`;
 - per-group numbers in `stats()`;
 - cluster-mode client (ioredis `Cluster`).
