@@ -17,16 +17,21 @@ export const HEADLINE: ReadonlyArray<Metric> = [
   { name: "network bytes / item", read: (r) => r.valkey.netBytesPerItem, worse: "higher" },
   { name: "client CPU ms / 1k items", read: (r) => r.client.cpuMsPer1k, worse: "higher" },
   { name: "latency p99 (ms)", read: (r) => r.latencyMs?.p99, worse: "higher" },
+  { name: "small tenants p99 (ms)", read: (r) => r.tenants?.small?.p99, worse: "higher" },
   {
     name: "Valkey commands / s",
-    read: (r) => (r.items === 0 ? r.valkey.commandsPerSecond : null),
+    read: (r) => (r.produced === 0 ? r.valkey.commandsPerSecond : null),
     worse: "higher",
   },
   {
     name: "Valkey CPU ms / s",
-    read: (r) => (r.items === 0 ? r.valkey.cpuMsPerSecond : null),
+    read: (r) => (r.produced === 0 ? r.valkey.cpuMsPerSecond : null),
     worse: "higher",
   },
+  { name: "adds/s", read: (r) => r.adds?.perSecond, worse: "lower" },
+  { name: "Valkey CPU ms / 1k adds", read: (r) => r.adds?.valkeyCpuMsPer1k, worse: "higher" },
+  { name: "longest command (ms)", read: (r) => r.adds?.slowest.maxMs, worse: "higher" },
+  { name: "memory bytes / item", read: (r) => r.memory?.bytesPerItem, worse: "higher" },
 ];
 
 export interface Spread {
@@ -112,10 +117,36 @@ function driverRow(driver: string, runs: ReadonlyArray<RunResult>, metrics: Read
   if (ok.some((r) => r.orderViolations !== undefined)) {
     extra.push(`order violations ${violations}`);
   }
+  const early = ok.reduce((sum, r) => sum + (r.earlyStarts?.count ?? 0), 0);
+  if (ok.some((r) => r.items > 0)) {
+    const earliest = Math.max(...ok.map((r) => r.earlyStarts?.maxMs ?? 0));
+    extra.push(`early starts ${early}${early > 0 ? ` (up to ${fmt(earliest)} ms early)` : ""}`);
+  }
   const rate = spread(ok.flatMap((r) => (r.rate ? [r.rate.avg] : [])));
   if (rate) {
     const burst = Math.max(...ok.map((r) => r.rate?.maxIn1s ?? 0));
     extra.push(`rate avg ${formatSpread(rate)}/s, max in 1 s ${burst}`);
+  }
+  const small = ok.flatMap((r) => (r.tenants?.small ? [r.tenants.small] : []));
+  if (small.length > 0) {
+    const p50 = spread(small.map((l) => l.p50));
+    const max = Math.max(...small.map((l) => l.max));
+    extra.push(`small tenants p50 ${p50 ? formatSpread(p50) : "—"} ms, max ${fmt(max)} ms`);
+    const big = spread(ok.flatMap((r) => (r.tenants?.big ? [r.tenants.big.p50] : [])));
+    extra.push(`big tenant p50 ${big ? formatSpread(big) : "—"} ms`);
+  }
+  const schedule = ok.find((r) => r.schedule)?.schedule;
+  if (schedule) {
+    const lag = Math.max(...ok.map((r) => r.schedule?.maxLagMs ?? 0));
+    const rate = spread(ok.flatMap((r) => (r.schedule ? [r.schedule.ratePerSecond] : [])));
+    extra.push(`schedule ${rate ? formatSpread(rate) : "—"}/s, producer lag max ${fmt(lag)} ms`);
+  }
+  const peak = Math.max(...ok.map((r) => r.memory?.peak ?? 0));
+  if (peak > 0) {
+    extra.push(`used_memory_peak ${fmt(peak / 2 ** 20)} MiB`);
+  }
+  if (ok.some((r) => r.adds && r.adds.slowest.maxMs === null)) {
+    extra.push(`a round had no command over ${ok[0].adds?.slowest.thresholdMs} ms`);
   }
   const incomplete = ok.filter((r) => !r.complete).length;
   if (incomplete > 0) {

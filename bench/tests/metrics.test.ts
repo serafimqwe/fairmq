@@ -2,6 +2,7 @@ import { decodeFromCompressedBase64 } from "hdr-histogram-js";
 import { describe, expect, it } from "vitest";
 import {
   diff,
+  earlyStarts,
   largestCountIn,
   latency,
   orderViolations,
@@ -58,6 +59,21 @@ describe("bench metrics", () => {
     const decoded = decodeFromCompressedBase64(l.hdr);
     expect(decoded.totalCount).toBe(1001);
     expect(latency([])).toBeNull();
+  });
+
+  it("counts starts before the due time apart, and leaves them out of the latency", () => {
+    const records: Array<ItemRecord> = [
+      ["g", "a", 0, 1000, 1010, 1011],
+      ["g", "b", 0, 1000, 999.5, 1001],
+      ["g", "c", 0, 1000, 997, 998],
+      ["g", "d", 0, 1000, 750, 751],
+    ];
+    expect(earlyStarts(records)).toEqual({ count: 2, maxMs: 250 });
+    const l = latency(records)!;
+    expect(l.count).toBe(2);
+    expect(l.max).toBeCloseTo(10, 1);
+    expect(earlyStarts(records.slice(0, 2))).toEqual({ count: 0, maxMs: 0 });
+    expect(latency(records.slice(2))).toBeNull();
   });
 
   it("finds items of a subgroup that started before the previous one ended", () => {

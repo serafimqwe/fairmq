@@ -26,6 +26,8 @@ export interface BenchItem {
   /** When the item should start, in epoch ms: latency is measured from here (coordinated omission). */
   dueAt: number;
   delayMs: number;
+  /** Pads the stored payload to this many bytes (`memory`); absent: the bare payload. */
+  payloadBytes?: number;
 }
 
 /** The queue a run uses; the driver maps it to its library's options. */

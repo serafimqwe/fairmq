@@ -1,0 +1,28 @@
+{
+  "key": "produce",
+  "title": "100k adds in 1,000 groups, no workers",
+  "requires": [],
+  "queue": { "ordered": false, "leaseMs": 30000 },
+  "workers": { "processes": 0, "concurrency": 1, "workMs": 0 },
+  "items": { "count": 100000, "groups": 1000 },
+  "feed": { "mode": "backlog" },
+  "variants": [
+    {
+      "key": "single",
+      "title": "100k adds one by one, 2,000 in flight, no workers",
+      "feed": { "mode": "backlog" }
+    },
+    {
+      "key": "batch-100",
+      "title": "100k adds through the batch API, 100 per call, 2,000 in flight, no workers",
+      "requires": ["batchAdd"],
+      "feed": { "mode": "backlog", "batch": 100 }
+    },
+    {
+      "key": "batch-1000",
+      "title": "100k adds through the batch API, 1,000 per call, 2,000 in flight, no workers",
+      "requires": ["batchAdd"],
+      "feed": { "mode": "backlog", "batch": 1000 }
+    }
+  ]
+}

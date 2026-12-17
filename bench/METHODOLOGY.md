@@ -38,17 +38,18 @@ This file is the **methodology**, first written in [#6](https://github.com/seraf
 
 Normalized metrics come first in every report: they depend much less on the machine.
 
-| Metric                   | Definition                                                                                                           |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| Valkey CPU ms / 1k items | Δ(`used_cpu_user` + `used_cpu_sys`) from `INFO cpu` × 1000 / items                                                   |
-| Valkey commands / item   | Δ of **all** `cmdstat_*` calls from `INFO commandstats` / items (not only scripts: libraries use different commands) |
-| Network bytes / item     | Δ(`total_net_input_bytes` + `total_net_output_bytes`) from `INFO stats` / items                                      |
-| Client CPU ms / 1k items | Σ `process.cpuUsage()` of the worker processes / items × 1000                                                        |
-| Throughput               | items done / (last handler end − first handler start)                                                                |
-| Latency                  | handler start − due time, HdrHistogram: p50, p90, p99, p99.9, max                                                    |
-| Memory / item            | Δ `used_memory` with the backlog loaded and no workers / items                                                       |
-| Order violations         | items of one subgroup whose start came before the previous item's end                                                |
-| Rate accuracy            | per group: achieved rate min/avg/max vs target, and the largest count in any 1 s window                              |
+| Metric                   | Definition                                                                                                                                                                                                                  |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Valkey CPU ms / 1k items | Δ(`used_cpu_user` + `used_cpu_sys`) from `INFO cpu` × 1000 / items                                                                                                                                                          |
+| Valkey commands / item   | Δ of **all** `cmdstat_*` calls from `INFO commandstats` / items (not only scripts: libraries use different commands)                                                                                                        |
+| Network bytes / item     | Δ(`total_net_input_bytes` + `total_net_output_bytes`) from `INFO stats` / items                                                                                                                                             |
+| Client CPU ms / 1k items | Σ `process.cpuUsage()` of the worker processes / items × 1000                                                                                                                                                               |
+| Throughput               | items done / (last handler end − first handler start)                                                                                                                                                                       |
+| Latency                  | handler start − due time of the items started on time or late, HdrHistogram: p50, p90, p99, p99.9, max                                                                                                                      |
+| Early starts             | items whose handler started more than 1 ms before their due time (the processes' clocks agree to about that), and the earliest one in ms: a correctness failure like an order violation, never folded into the latency as 0 |
+| Memory / item            | Δ `used_memory` with the backlog loaded and no workers / items                                                                                                                                                              |
+| Order violations         | items of one subgroup whose start came before the previous item's end                                                                                                                                                       |
+| Rate accuracy            | per group: achieved rate min/avg/max vs target, and the largest count in any 1 s window                                                                                                                                     |
 
 ## Workloads
 
@@ -63,6 +64,13 @@ Normalized metrics come first in every report: they depend much less on the mach
 | `memory`          | 1M items, 100-byte payload, no workers                                                    | memory / item                    |
 | `produce`         | 100k adds, one by one (2,000 in flight) and with the library's batch API at 100 and 1,000 | adds/s, CPU / 1k adds            |
 | `steady-latency`  | open loop at 50% and 80% of the library's own `drain-unordered` throughput, 30 s          | latency percentiles              |
+
+### What each new workload shows, and what a good result looks like
+
+- **`noisy-neighbor`**: one tenant (`big`) keeps 10k items waiting for the whole run (the producer tops its backlog back up every 50 ms, so the workers stay saturated), while 20 small tenants add 1 item/s each for 20 s on an open-loop schedule. 4 processes × 16, `workMs` 5. The small tenants' latency (p50, p99, max) is reported apart from the big tenant's (`tenants.small`, `tenants.big`), and the run ends once every small item is done. **Good:** the small tenants' p99 stays near `workMs` plus a claim round trip (tens of ms), whatever the size of the big backlog. **A FIFO queue** (one list, no groups) serves every small item after the backlog queued before it: its small tenants wait about as long as the big tenant, backlog ÷ throughput (10k ÷ ~10k/s ≈ 1 s on a laptop), on every item, not only in the tail. The workload needs no feature: a library without groups runs it and shows that FIFO result, which is the point.
+- **`memory`**: the backlog is added with no worker running, each payload padded to 100 bytes; memory / item = Δ `used_memory` / items, and `used_memory_peak` is recorded. 100k items by default so a laptop runs it in seconds; `--full` runs the methodology's 1M on the reference runner. 1M items at under 1 KB each stay far below the fixed `maxmemory` (4 GB); with `noeviction`, a `maxmemory` too small fails the adds loudly instead of evicting. **Good:** a few hundred bytes per item over the payload, and about the same figure at 100k and 1M: Valkey's hash tables grow in steps, so 10% apart is normal, while a per-item cost that keeps growing with the backlog is not.
+- **`produce`**: 100k adds with no workers, in three variants: `produce-single` (one add per item, 2,000 in flight), `produce-batch-100` and `produce-batch-1000` (the library's batch API, that many items per call, still 2,000 items in flight). The batched variants require `batchAdd`; a library without a documented batch API reports them as not supported. Reported: adds/s, Valkey CPU ms / 1k adds, commands / add, and the longest single command (`SLOWLOG`, threshold 0.1 ms; "none over 0.1 ms" when nothing reached it). **Good:** batching cuts Valkey CPU / 1k adds several times over without a single command long enough to stall other clients (a few ms at most).
+- **`steady-latency`**: an open loop at a fixed rate for 30 s, in two variants: 50% (`steady-latency-50`) and 80% (`steady-latency-80`) of the library's own median `drain-unordered` throughput in the same session (when the session doesn't include `drain-unordered`, one unrecorded calibration run of it). The producer sends each item at its scheduled time without waiting for earlier adds, and latency is measured from that scheduled time, so a queue that falls behind shows it in the latency instead of slowing the producer down (coordinated omission). The run ends once every scheduled item is done; `schedule.maxLagMs` is how late the producer itself ever was. **Good:** at 50%, p99 within a few times `workMs`; at 80%, a p99 that is higher but bounded, not growing for the whole run.
 
 ## Layout
 

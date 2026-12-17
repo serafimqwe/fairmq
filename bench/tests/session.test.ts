@@ -58,11 +58,39 @@ describe("bench session", () => {
 
   it("asks for nothing a workload doesn't name", () => {
     const keys = loadWorkloads().map((w) => w.key);
-    expect(keys).toEqual(["delayed", "drain-ordered", "drain-unordered", "group-rate", "idle"]);
+    expect(keys).toEqual([
+      "delayed",
+      "drain-ordered",
+      "drain-unordered",
+      "group-rate",
+      "idle",
+      "memory",
+      "noisy-neighbor",
+      "produce-single",
+      "produce-batch-100",
+      "produce-batch-1000",
+      "steady-latency-50",
+      "steady-latency-80",
+    ]);
     expect(workloads.find((w) => w.key === "group-rate")?.requires).toEqual([
       "groups",
       "groupRate",
     ]);
+  });
+
+  it("reports the batched produce as not supported without batchAdd, with the docs", async () => {
+    const results = await runSession({
+      drivers: [fakeDriver("single-adds", new Set(["groups", "ordered"]))],
+      workloads: loadWorkloads().filter((w) => w.family === "produce" && w.requires.length > 0),
+      rounds: 1,
+      ctx: { url: "redis://unused", admin: noValkey, scale: 1 },
+      onResult: () => undefined,
+    });
+    expect(results.map((r) => [r.workload, r.supported])).toEqual([
+      ["produce-batch-100", false],
+      ["produce-batch-1000", false],
+    ]);
+    expect(results[0]).toMatchObject({ missing: ["batchAdd"] });
   });
 
   it("rotates the drivers between rounds", () => {

@@ -7,11 +7,18 @@ import type { BenchItem, HandledItem } from "./types.js";
 interface Payload {
   q: number;
   d: number;
+  /** Filler up to `payloadBytes`; never read back. */
+  p?: string;
 }
+
+/** The bytes `,"p":""` adds to the JSON before any filler. */
+const PAD_OVERHEAD = 7;
 
 export function encodePayload(item: BenchItem): string {
   const payload: Payload = { q: item.seq, d: item.dueAt };
-  return JSON.stringify(payload);
+  const bare = JSON.stringify(payload);
+  const filler = (item.payloadBytes ?? 0) - bare.length - PAD_OVERHEAD;
+  return filler > 0 ? JSON.stringify({ ...payload, p: "x".repeat(filler) }) : bare;
 }
 
 export function decodePayload(raw: string, native: { group: string; sub: string }): HandledItem {
