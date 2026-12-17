@@ -110,6 +110,16 @@ export interface GroupedItemPage {
   cursor: string | null;
 }
 
+/**
+ * A group waiting for its turn, as `groupsWaiting` reports it. `ready`: due and waiting for a
+ * worker, for `waitingMs`; `rate-limited`: waiting for its bucket's next token, in `waitingMs`.
+ */
+export interface GroupWaiting {
+  group: string;
+  waitingMs: number;
+  state: "ready" | "rate-limited";
+}
+
 type ScriptList = Array<string | number>;
 
 export interface GroupedRedis extends Redis {
@@ -125,6 +135,7 @@ export interface GroupedRedis extends Redis {
   gqStats(prefix: string): Promise<Array<number>>;
   gqGetItem(prefix: string, ...args: Array<string>): Promise<Array<string>>;
   gqListItems(prefix: string, ...args: Array<string>): Promise<Array<string>>;
+  gqGroupsWaiting(prefix: string, ...args: Array<string>): Promise<ScriptList>;
 }
 
 type ScriptName = keyof typeof SCRIPTS;
@@ -410,6 +421,32 @@ export class GroupedQueue {
       items: toItemInfos(fields),
       cursor: nextScore === "" ? null : `${nextScore}:${nextId}`,
     };
+  }
+
+  /**
+   * Up to `n` groups that have waited longest for their turn, longest first: ready groups, then
+   * rate-limited ones by their next token. Measures the wait for a turn, not the age of the
+   * oldest item; groups with everything in flight or only deferred items are absent.
+   * O(log G + n), on Valkey's clock.
+   */
+  async groupsWaiting(n: number): Promise<Array<GroupWaiting>> {
+    const want = Math.floor(n);
+    if (!(want >= 1)) {
+      return [];
+    }
+    const flat = await this.redis.gqGroupsWaiting(
+      this.prefix,
+      ...scriptArgv("groupsWaiting", { n: want }),
+    );
+    const out: Array<GroupWaiting> = [];
+    for (let i = 0; i + 2 < flat.length; i += 3) {
+      out.push({
+        group: String(flat[i]),
+        waitingMs: Number(flat[i + 1]),
+        state: flat[i + 2] === "rate-limited" ? "rate-limited" : "ready",
+      });
+    }
+    return out;
   }
 
   /** The zset that wakes this queue's idle workers (`BZPOPMIN`). */
