@@ -1,0 +1,64 @@
+name: security
+
+# Free replacements for CodeQL and dependency review while the repo is
+# private; they keep running after it goes public.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly, for advisories published after the last merge.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  osv-scanner:
+    name: dependencies (osv-scanner)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      OSV_VERSION: "2.7.1"
+      OSV_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install osv-scanner
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sfLo "$RUNNER_TEMP/bin/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SHA256}  $RUNNER_TEMP/bin/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/osv-scanner"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # Reviewed exceptions live in osv-scanner.toml.
+      - run: npm run audit:deps
+
+  opengrep:
+    name: code (opengrep)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      OPENGREP_VERSION: "2.1.0"
+      OPENGREP_SHA256: d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install opengrep
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sfLo "$RUNNER_TEMP/bin/opengrep" "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_linux_x86"
+          echo "${OPENGREP_SHA256}  $RUNNER_TEMP/bin/opengrep" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/opengrep"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # Project rules in .opengrep/ (TS and the Lua scripts), plus the
+      # community rules at a pinned commit.
+      - run: npm run sast

@@ -37,6 +37,20 @@ plus a few rules of our own in `oxlint.config.ts`. selene has no npm package:
 install it with `brew install selene` or `cargo install selene`. It lints
 the assembled scripts, so it sees what Valkey runs.
 
+### Security scans
+
+CI also runs two scanners, which you can run locally if they're installed:
+
+```bash
+pnpm sast         # Opengrep: rules in .opengrep/ plus the community rules
+pnpm audit:deps   # osv-scanner on pnpm-lock.yaml
+```
+
+`.opengrep/valkey-scripts.yml` holds the rules for the Lua scripts: no
+keyspace-wide or admin commands, keys built from the queue prefix, bounded
+ranges. To skip an advisory that doesn't apply, add it to
+`osv-scanner.toml` with a reason and an `ignoreUntil` date.
+
 ## Where things live
 
 | Path             | What                                                                                   |

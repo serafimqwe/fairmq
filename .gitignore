@@ -5,3 +5,4 @@ bench/results/ci-*.json
 docs/api/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
+.opengrep-rules/
