@@ -1,0 +1,66 @@
+{
+  "name": "@jacksonserafim/fairqueue",
+  "version": "0.1.0-beta.1",
+  "description": "Grouped job queue on Valkey/Redis: fair rotation between groups, ordering per subgroup, and a per-group rate limit at admission.",
+  "keywords": [
+    "queue",
+    "valkey",
+    "redis",
+    "fair-queue",
+    "rate-limit",
+    "job-queue",
+    "grouped-queue",
+    "ioredis"
+  ],
+  "license": "MIT",
+  "author": "Jackson Vieira <jackson@getbots.com.br>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/serafimqwe/fairqueue.git"
+  },
+  "files": [
+    "dist",
+    "src",
+    "docs",
+    "AGENTS.md",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsx tools/build-lua.ts --check && rm -rf dist && tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "prepack": "pnpm build",
+    "example": "tsx",
+    "bench": "tsx bench/load.ts",
+    "lua": "tsx tools/build-lua.ts",
+    "lua:check": "tsx tools/build-lua.ts --check"
+  },
+  "devDependencies": {
+    "@types/luaparse": "^0.2.13",
+    "@types/node": "^25.5.0",
+    "ioredis": "5.10.1",
+    "luaparse": "^0.3.1",
+    "testcontainers": "^12.1.0",
+    "tsx": "^4.22.4",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.0"
+  },
+  "peerDependencies": {
+    "ioredis": "^5.10.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@10.33.0",
+  "publishConfig": {
+    "access": "public",
+    "tag": "beta"
+  }
+}

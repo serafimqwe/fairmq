@@ -1,0 +1,84 @@
+[
+  {
+    "key": "drain-free",
+    "title": "100 mil itens livres, 1.000 grupos, 4 processos × 64",
+    "items": 100000,
+    "seconds": 1.84,
+    "itemsPerSecond": 54259.36,
+    "addsPerSecond": 101729.4,
+    "scriptsPerItem": 1,
+    "blockingPerItem": 0,
+    "valkeyCpuMsPer1k": 16.86,
+    "scriptsPerSecond": 48761.09,
+    "blockingPerSecond": 0.49,
+    "valkeyCpuMsPerSecond": 822.23
+  },
+  {
+    "key": "drain-ordered",
+    "title": "100 mil itens ordenados, 5.000 conversas em 500 grupos, 4 processos × 64",
+    "items": 100000,
+    "seconds": 2.01,
+    "itemsPerSecond": 49800.8,
+    "addsPerSecond": 129198.97,
+    "scriptsPerItem": 1,
+    "blockingPerItem": 0,
+    "valkeyCpuMsPer1k": 19.14,
+    "scriptsPerSecond": 44408.97,
+    "blockingPerSecond": 0.44,
+    "valkeyCpuMsPerSecond": 849.89,
+    "orderViolations": 0
+  },
+  {
+    "key": "delayed",
+    "title": "3.000 itens com atraso de 0 a 1 s chegando em 3 s, workers ociosos",
+    "items": 3000,
+    "seconds": 4.76,
+    "itemsPerSecond": 630.25,
+    "addsPerSecond": 770.61,
+    "scriptsPerItem": 4.05,
+    "blockingPerItem": 2.05,
+    "valkeyCpuMsPer1k": 290.95,
+    "scriptsPerSecond": 2431.06,
+    "blockingPerSecond": 1229.54,
+    "valkeyCpuMsPerSecond": 174.68,
+    "lateness": {
+      "p50": 0,
+      "p99": 2,
+      "max": 4
+    }
+  },
+  {
+    "key": "rate",
+    "title": "20 grupos a 30/s com burst 2, fila cheia, 6 s",
+    "items": 3560,
+    "seconds": 5.87,
+    "itemsPerSecond": 606.47,
+    "addsPerSecond": 87719.3,
+    "scriptsPerItem": 1.1,
+    "blockingPerItem": 0.1,
+    "valkeyCpuMsPer1k": 111.94,
+    "scriptsPerSecond": 652.62,
+    "blockingPerSecond": 58.98,
+    "valkeyCpuMsPerSecond": 66.39,
+    "groupRate": {
+      "target": 30,
+      "min": 30.16,
+      "avg": 30.16,
+      "max": 30.16
+    }
+  },
+  {
+    "key": "idle",
+    "title": "4 processos × 64 ociosos por 5 s",
+    "items": 0,
+    "seconds": 5,
+    "itemsPerSecond": 0,
+    "addsPerSecond": 0,
+    "scriptsPerItem": 4,
+    "blockingPerItem": 0,
+    "valkeyCpuMsPer1k": 10246,
+    "scriptsPerSecond": 0.8,
+    "blockingPerSecond": 0,
+    "valkeyCpuMsPerSecond": 2.05
+  }
+]

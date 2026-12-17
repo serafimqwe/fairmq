@@ -1,0 +1,331 @@
+# fairqueue
+
+Grouped queue on Valkey/Redis. The producer says who each item belongs to
+(`group` and `sub`), and `claim` decides whose turn it is:
+
+- **Fair rotation between groups.** Whoever has waited longest is served first.
+  A group with 10k items does not hold back the group that has one.
+- **Order per subgroup.** In ordered mode, each subgroup has one item in flight
+  at a time, in arrival order. The order holds under any concurrency and across
+  processes.
+- **Quota at admission.** Each group can have a token bucket
+  (`ratePerSecond`, `burst`). `claim` only hands out what the bucket admits now,
+  so the worker does not take the item only to give it back for lack of quota.
+- **At-least-once, with an owner.** The item in flight has a lease and an owner
+  token. The worker renews the leases of all its items in a single round trip; if it
+  dies, `reap` returns the item. A worker that lost the lease can no longer
+  `ack`, `fail` or `extend` the item someone else took.
+
+Each operation is an atomic Lua script, without locks ([`src/lua/`](src/lua/)). The clock is the
+server's `TIME`, the only one all hosts share. A queue's keys
+live under `gq:{<name>}:`, and the hash tag keeps the queue in a single slot.
+
+This is BullMQ Pro's "Groups" pattern, built as a small, open
+engine: ~600 lines of TS and Lua, with `ioredis` as the only dependency.
+
+## Usage
+
+```bash
+pnpm add @jacksonserafim/fairqueue@beta ioredis
+```
+
+Node 22+, Redis 6.2+ or Valkey, no cluster mode. Before production:
+[Going to production](docs/production.md) and
+[Where to host Valkey](docs/hosting.md). An agent wiring the queue
+into a project starts with [AGENTS.md](AGENTS.md).
+
+```ts
+import { Redis } from "ioredis";
+import {
+  defineGroupedCommands,
+  GroupedQueue,
+  loadGroupedScripts,
+  startGroupedWorker,
+} from "@jacksonserafim/fairqueue";
+
+const redis = defineGroupedCommands(new Redis(url));
+await loadGroupedScripts(redis); // optional: a rejected script fails here
+const queue = new GroupedQueue(redis, {
+  name: "replies",
+  ordered: true, // one item in flight per subgroup
+  ratePerSecond: 80, // bucket per group
+  leaseMs: 30_000,
+});
+
+await queue.add({ id: "msg-1", group: "phone-1", sub: "conversation-9", payload: "{}" });
+
+const worker = startGroupedWorker({
+  queue,
+  blocking: new Redis(url, { maxRetriesPerRequest: null }), // the idle BZPOPMIN holds the connection
+  concurrency: 10,
+  maxAttempts: 5,
+  backoffMs: (attempts) => 1000 * 2 ** (attempts - 1),
+  log: console,
+  handler: async (item) => {
+    // throwing GroupedDefer(ms) defers without spending an attempt
+  },
+});
+
+await worker.stop();
+```
+
+`queue.stats()` returns `awaiting`, `deferred`, `inflight`,
+`oldestAwaitingMs` and `groups`, read from counters kept up to date by every operation,
+without scanning the queue, and `counters`: `done`, `dropped`, `retried`, `deferred`,
+`reaped` and `stale`, which only grow (the Prometheus counter format; the
+rate is the derivative).
+
+## How the worker waits
+
+When idle, the worker waits on a `BZPOPMIN` of the queue's `wake` zset. `add`,
+`ack` and `reap` set `now` (score 0) when there is work ready, and
+`next` with the time when the item is deferred. That is two members at most,
+so the signal does not grow with load. Whoever wakes redoes the `claim`.
+
+An empty `claim` says how long to wait: the ms until the next group is ready
+(deferred item, bucket token). The worker keeps that time with a LOCAL
+timer, which interrupts the wait with `CLIENT UNBLOCK`, because Valkey's blocking
+timeout moves in steps of ~100 ms (`hz 10`): measured, a 10 ms timeout
+waited 100. The `UNBLOCK` goes over another connection and may arrive before the
+`BZPOPMIN`; it returns 0 and the worker retries every 2 ms while that wait
+is still standing. A worker already waiting until a given time is registered in
+`armed`, and a deferred item due after that wakes no one for nothing.
+
+With no work at all, the wait lasts up to `idleWaitSeconds` (5 s). If the
+blocking connection does not return by the timeout plus `blockingGraceMs`, the worker
+considers it stuck and reconnects: with `maxRetriesPerRequest: null`, ioredis
+resends the command after a drop and the promise may never return.
+
+An item that finishes gives back its slot and takes the next one in the same round trip
+(`ackAndPoll`), and a single `reap` per interval counts across all workers.
+
+## What the queue covers
+
+The usual problems of a job queue, one by one: what fairqueue
+solves, how, and what is left to the user.
+
+### Concurrency and locks: two workers taking the same job
+
+**Covered.** `claim` is a Lua script, and Valkey runs one script at a
+time: two workers never get the same item, without a lock or `WATCH`. Whoever
+takes it gets an **owner token** (`item.token`). `ack`, `fail` and `extend`
+only work with the current token, so a worker that lost the lease (GC
+pause, slow network) can no longer complete or return the item another
+worker took: the call returns `false` and counts `stale`. In ordered mode,
+each subgroup (the conversation) has at most one item in flight, across any number
+of processes.
+
+### Retry and backoff without taking down the external service
+
+**Covered, with jitter left to the user.** A handler that throws
+goes back to the queue after `backoffMs(attempts)`, up to `maxAttempts`;
+`isTerminal(err)` gives up right away, without spending the remaining attempts.
+`backoffMs` is a function, so exponential with jitter is one line:
+
+```ts
+backoffMs: (n) => Math.min(60_000, 1000 * 2 ** (n - 1)) * (0.5 + Math.random() / 2),
+```
+
+What really protects the external service is the **admission quota**: the
+per-group token bucket (`ratePerSecond`, `burst`, or `setGroupRate`) makes
+`claim` not hand out what would go over the limit, so the queue does not hammer the
+service only to back off afterwards. A `429` with `Retry-After` becomes
+`throw new GroupedDefer(ms)`: the item goes back to the queue without spending an
+attempt.
+
+Missing: there is no circuit breaker. If the service goes down, each item spends its
+attempts on its own. The `pause(group, until)` planned in [Status](#status) is
+what would stop the whole group at once.
+
+### Dead letter queue (DLQ)
+
+**Not covered.** An item that runs out of attempts (or that `isTerminal`
+rejects) leaves the queue **deleted, payload included**. What remains is the log
+(`grouped item dropped`, with the id, the attempts and the error) and the
+`dropped` counter. There is nowhere to inspect the item afterwards and no way to reprocess it. Until
+there is a DLQ, whoever needs this writes the item to their own database before
+giving up: in the handler, upon recognizing the last attempt
+(`item.attempts + 1 >= maxAttempts`).
+
+### Stalled jobs: the worker died mid-job
+
+**Covered.** Every item in flight has a lease (`leaseMs`). The worker renews the
+leases of all its items in a single round trip, on a timer. If the process
+dies, the lease expires and `reap` returns the item to the queue, counting one
+attempt (`reaped` counter). `reap` runs in every worker, but only one per
+interval counts across all of them, through a lock in Valkey. A worker that comes back
+after that finds the token advanced and does not touch the item.
+
+An item that brings down the PROCESS (out of memory, `process.exit`, the
+"poison job") never reaches the handler's `catch`. `reap` returns it with one
+more attempt and, when the lease expires on the last one, drops it (`dropped`).
+
+### Scheduling and priority
+
+| What | Status |
+|---|---|
+| Delay (`delayMs` on `add`, `GroupedDefer`) | Covered, with ms precision: p99 delay of 2–3 ms measured (see [Performance](#performance)) |
+| Rate limit per tenant or key | Covered: the group is the key (a phone number, a tenant), with its own bucket and a rate that can be changed while the queue runs ([Per-group limits](#per-group-limits-at-runtime)) |
+| Fairness between tenants | Covered: the rotation between groups. A tenant with 10k items does not hold back a tenant with one |
+| Deduplication | Covered: `add` is idempotent by `id` while the item is in the queue |
+| Priority | **Not covered.** Within a queue, rotation applies, not priority. The way is one queue per class (replies in one, campaign in another, as in example 6), each with its own workers and slice of the limit |
+| Cron (repeated jobs) | **Not covered.** An outside scheduler (the system cron, a timer) does `add` with one `id` per window, and the idempotent `add` prevents duplicates across hosts |
+
+### Observability: pending, failing, slow
+
+**Partial.** `queue.stats()` answers in O(1), without scanning the queue:
+
+- **pending:** `awaiting` (ready), `deferred` (deferred), `inflight` (in
+  flight), `groups` (groups with work) and `oldestAwaitingMs` (how long
+  the oldest one has been waiting, the queue's lag);
+- **failing:** the `retried`, `dropped`, `reaped` and `stale` counters, which
+  only grow, along with `done` and `deferred`. The rate is the derivative, as with a
+  Prometheus counter.
+
+The worker logs each retry, drop, lost lease and stuck connection through the
+`log` it receives (a `pino` works).
+
+Missing: nothing measures **slowness**: there is no handler duration or histogram.
+Whoever needs it measures inside the handler. The numbers are also for the whole
+queue, with no per-group breakdown; finding out which tenant is behind takes
+a manual query. There is no ready-made exporter: `stats()` is what a metrics
+endpoint would read.
+
+## Examples
+
+Each one runs on its own against a Valkey/Redis (`REDIS_URL`, default
+`redis://localhost:6379`) and prints what it demonstrates:
+
+```bash
+docker run -d --rm -p 6379:6379 valkey/valkey:8-alpine
+pnpm example examples/04-batching.ts
+```
+
+| Example | What it shows | Output of one run |
+|---|---|---|
+| `01-fair-groups.ts` | A customer with 1,000 items does not hold back the one that arrives with 5 | the 5 come out at positions 2, 4, 6, 8 and 10 of 1,005; in FIFO they would be the last |
+| `02-ordered-subgroups.ts` | 50 conversations in parallel, each in arrival order | 1,000 messages, 16 in parallel, 0 conversations out of order |
+| `03-rate-per-group.ts` | Quota of 20/s per phone number, applied in `claim` | ~20 per second per phone number after the burst; 200 sends in ~4 s |
+| `04-batching.ts` | Batched receipts with `createMicroBatcher`: one write per batch, retry per item | 2,000 receipts, 41 round trips to the database (20 batches of up to 100 + the `failed` ones, one by one) |
+| `05-defer-and-steps.ts` | `GroupedDefer`: `Retry-After` without spending an attempt, and a sequence that keeps its step | three bubbles with a 0.5 s pause and a 429 in the middle, without resending anything |
+| `06-split-campaign-and-replies.ts` | Campaign and conversation in separate queues, each with its own slice of the phone number's limit | single queue: the reply waits ~26 s behind 1,000 templates; two queues (30/s + 40/s): reply p50 164 ms, campaign at 30/s, phone number peak 75/s (limit 80) |
+| `07-dynamic-number-limits.ts` | Each phone number's limit changes while the queue runs: `splitBudget` divides, `setGroupRate` applies | phone-a goes up from 80 to 200/s at second 5 and goes from 70 to 175/s the next second; phone-b drops from 200 to 20/s at second 10 and goes to ~16/s |
+
+Example 6 is the design of getbots' `campaign` and `response` queues. In a
+single queue, rotation is between GROUPS (phone numbers); within the phone number, campaign and
+conversation compete for the same bucket, and the 1,000 sends were ready before the
+first reply. Separated, each queue has its own bucket PER PHONE NUMBER, and the
+phone number's limit is divided between the two:
+
+```
+campaign per minute / 60 + replies per second            ≤ budget (e.g. 70)
+… + campaign burst + reply burst                         ≤ Meta limit (e.g. 80)
+```
+
+The steady state fits in the budget; the worst second, with the bursts of both buckets,
+fits in the limit. The example checks both before starting.
+
+## Per-group limits at runtime
+
+The queue's rate (`ratePerSecond`, `burst`) is the default. A group can have
+its own, stored in Valkey and read by every `claim`, without restarting a worker:
+
+```ts
+await queue.setGroupRate("phone-a", { ratePerSecond: 100, burst: 2 });
+await queue.groupRate("phone-a"); // { ratePerSecond: 100, burst: 2 }
+await queue.clearGroupRate("phone-a"); // back to the queue's default
+```
+
+When several queues draw from the same outside limit (campaign and conversation on the
+same phone number), `splitBudget` divides the limit by weights and returns the rate and
+burst of each slice already within both rules; `checkBudget` checks a
+hand-picked split and throws `BudgetExceededError` if it does not add up:
+
+```ts
+const slices = splitBudget(
+  [{ name: "response", weight: 4 }, { name: "campaign", weight: 3 }],
+  { limitPerSecond: 200, headroomPerSecond: 25 },
+); // response 100/s (burst 2), campaign 75/s (burst 2)
+for (const s of slices) await queues[s.name].setGroupRate(phone, s);
+```
+
+Example 7 is that loop: a phone number's limit comes from outside, is divided and
+applied, and the phone number's throughput changes the next second.
+
+## Sizing the burst
+
+The burst is the size of the bucket: how many tokens it holds while idle. The worker
+waits for the next token with ms precision, but between the token existing and the
+`claim` arriving a few ms pass (timer, `UNBLOCK`, round trip). The bucket
+must hold what comes in during that interval plus the fraction left over from the
+last `claim`; what does not fit is lost. Rule:
+**`burst ≥ ceil(ratePerSecond × 0.01) + 1`**. Measured at the floor: 30/s
+(burst 2), 80/s (2), 300/s (4) and 1,000/s (11) hit the rate exactly. With burst 1,
+300/s ran at 194/s. `splitBudget` already returns the burst this way, and
+`checkBudget` points out the slice below the floor in `slowSlices`.
+
+The batch in example 4 is the pattern for delivery receipts: the handler hands the
+item to the batch and waits for ITS outcome. The common case is written in a single round trip;
+what has its own rule goes back to the handler and takes the one-by-one path.
+If the batch write fails, each item fails with it and goes back to the queue with
+its own retry.
+
+## Development
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test    # starts a Valkey via Testcontainers: needs Docker
+pnpm lua     # builds and checks src/lua/ and regenerates src/generated/scripts.ts
+pnpm build   # fails if the generated file is stale
+```
+
+The scripts are `.lua` files in `src/lua/`, one per command, with the
+shared functions in `src/lua/lib/`. Each one's header declares its
+arguments by name (`--- @arg id`), and the TS builds ARGV from that
+same declaration: swapping the position of two arguments does not compile. The
+check parses each script as Lua 5.1 and rejects any global that is not
+part of the Valkey API, any argument that is undeclared or never read, and `ARGV` read by
+position. `loadGroupedScripts(redis)` does `SCRIPT LOAD` of all of them at startup,
+so a script the server rejects fails there and not on the first item.
+Details and the key model in [`src/lua/README.md`](src/lua/README.md).
+
+## Performance
+
+`pnpm bench <label> [scenario…]` (`bench/load.ts`) starts worker
+processes against an empty Valkey and measures, from outside, throughput, scripts per item, Valkey
+CPU, deferred-item delay, order and per-group rate. Median of three
+alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 processes × 64 slots:
+
+| Scenario | Before (`d8b0b36`) | Now |
+|---|---|---|
+| 100k unordered items, 1,000 groups | 62.8k/s · 13.4 ms CPU/k | 54.3k/s · 16.9 ms CPU/k |
+| 100k ordered, 5,000 conversations | 50.3k/s · 17.4 ms CPU/k | 49.2k/s · 19.6 ms CPU/k · 0 out of order |
+| Deferred item, p99 / max delay | 117–174 ms / ~200 ms | 2–3 ms / 4–14 ms |
+| 20 groups at 30/s, burst 2 | 12.9–15.4/s | 30.2/s |
+| 256 idle slots, calls/s | ~61 | 0.8 |
+
+The cost shows up in draining the unordered queue: −14% throughput and +26% CPU
+per item, from the owner token, the counters and the rotation's microsecond
+clock. The number of commands per item is the same; what grew was the Lua
+around them. A deferred item costs ~4 scripts, versus 3.3 before: waking
+at the right time is one more round trip than waking every 100 ms. The raw
+results are in `bench/results/`.
+
+## Status
+
+**Beta** (`0.1.0-beta.1`). Extracted from getbots' grouped queue engine,
+where it runs behind flags. Before putting it in production, read
+[Going to production](docs/production.md) and
+[Where to host Valkey](docs/hosting.md). What changes between versions is
+in the [CHANGELOG](CHANGELOG.md).
+
+Still missing:
+
+- `pause(group, until)`, for breaker and `Retry-After`;
+- DLQ: keep the dropped item with the last error, list and reprocess;
+- handler duration and per-group numbers in `stats()`;
+- cluster-mode client (ioredis `Cluster`);
+- Valkey outage tests (the process that dies with an item in flight,
+  shutdown with items in flight, the worker that loses the lease and the silent
+  blocking connection already have tests).

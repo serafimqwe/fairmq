@@ -1,0 +1,255 @@
+# Going to production
+
+What to check before putting a fairqueue queue in front of customers. Each
+item says what to do and what happens if you don't. Where to host Valkey
+is in [hosting.md](hosting.md).
+
+## 1. Valkey
+
+### `maxmemory-policy noeviction`
+
+**Required.** With any other policy, Valkey deletes keys when memory fills
+up, and the queue does not survive that: the `item:<id>` hash disappears but
+the id stays in `inflight`, `enq` and the subgroup's list. The item is lost
+without counting as `dropped`, and in ordered mode its conversation can get stuck.
+
+With `noeviction`, full memory makes `add` fail with `OOM command not
+allowed`. That is the right error: the producer sees it, and nothing already
+in the queue disappears.
+
+```
+maxmemory-policy noeviction
+```
+
+Don't share the instance with a cache that needs `allkeys-lru`: the policy
+applies to the whole instance. Cache and queue on separate instances.
+
+### Persistence
+
+Without persistence, a Valkey restart empties the queue. For real
+at-least-once:
+
+```
+appendonly yes
+appendfsync everysec
+```
+
+`everysec` loses up to ~1 s of writes if the process crashes. A managed
+service doesn't always let you turn on AOF (ElastiCache with Valkey doesn't):
+then a replica in another zone with automatic failover is what covers losing
+the machine. What each provider offers is in [hosting.md](hosting.md).
+
+The replica is asynchronous. On failover, whatever the primary acknowledged
+but did not replicate is lost: a recent `add` can disappear, and a recent
+`ack` can be undone (the item runs again). The idempotent handler already
+covers the second case (section 4); the first, only a producer that checks
+what it wrote.
+
+### Version
+
+Redis 6.2+ or any Valkey (the scripts use `ZADD ... LT`). The tests and the
+bench run on `valkey/valkey:8-alpine`.
+
+### Memory
+
+Measured on Valkey 8, with a 200-byte payload: **~650 bytes per waiting
+item** (~450 of structure plus the payload), in both free mode and ordered
+mode with 50 thousand conversations. One million idle items ≈ 650 MB. Plan
+for the worst backlog (a whole campaign enqueued at once) and leave headroom
+for the AOF rewrite fork, which can double the pages touched during the
+rewrite.
+
+A large payload costs memory and network on every `claim`: store the id of
+the thing (the message, the contact) and read the rest from the database in
+the handler.
+
+### Cluster
+
+All keys of a queue live under `gq:{<name>}:`, in a single slot, so the
+scripts are valid in a cluster. But the client (`defineGroupedCommands`,
+`startGroupedWorker`) is tested only with ioredis's `Redis`, not with
+`Cluster`: **in this beta, use an instance without cluster mode** (primary +
+replicas). Different queues can go to different instances if one can't
+keep up.
+
+## 2. Connections
+
+Each process uses:
+
+| Connection | What for | Options |
+|---|---|---|
+| Commands (`defineGroupedCommands`) | `add`, `claim`, `ack`, `stats`… One client serves every queue in the process | ioredis defaults |
+| Blocking (`blocking`), **one per worker** | the idle `BZPOPMIN`, which holds the whole connection | `maxRetriesPerRequest: null` |
+
+The worker also uses the queue's command connection for the `CLIENT UNBLOCK`
+that cuts the wait short.
+
+**Producer in an HTTP route:** prefer failing fast to holding the request
+while Valkey is down:
+
+```ts
+const producer = defineGroupedCommands(
+  new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 1 }),
+);
+```
+
+`add` throws immediately, and the route responds 503 or stores the item to
+retry later. `add` is idempotent by `id`: retrying with the same id does
+not duplicate.
+
+**Worker:** ioredis reconnects on its own, with backoff. The worker loop logs
+`grouped queue claim failed` and retries every 500 ms; a blocking connection
+that doesn't come back is considered stuck and reconnected (see
+`blockingGraceMs`). Nothing to do beyond logging.
+
+**Connection count:** `processes × (1 + workers per process)`. Check the
+managed plan's `maxclients`.
+
+### Errors
+
+Attach an `error` handler to every connection. Without one, ioredis prints
+`Unhandled error event` on every reconnection attempt and the log has no
+context:
+
+```ts
+for (const c of [redis, blocking]) c.on("error", (err) => log.warn({ err }, "valkey connection error"));
+```
+
+And a last-resort handler on the process, so it doesn't die silently:
+
+```ts
+process.on("unhandledRejection", (err) => log.error({ err }, "unhandled rejection"));
+process.on("uncaughtException", (err) => {
+  log.error({ err }, "uncaught exception");
+  process.exit(1); // reap returns whatever was in flight
+});
+```
+
+### At startup
+
+```ts
+await loadGroupedScripts(redis);
+```
+
+Runs `SCRIPT LOAD` for every script: a server that refuses Lua (or a plan
+that blocks `EVAL`) fails here, at deploy, and not on the first item.
+
+## 3. Shutting down without losing anything
+
+```ts
+const shutdown = async () => {
+  await worker.stop(); // stops claiming, waits for in-flight items up to drainTimeoutMs
+  await Promise.all([blocking.quit(), redis.quit()]);
+  process.exit(0);
+};
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);
+```
+
+`stop` stops claiming items, waits for the running ones up to
+`drainTimeoutMs` (default 25 s) and returns. **Keep `drainTimeoutMs`
+below the orchestrator's deadline** between SIGTERM and SIGKILL
+(`terminationGracePeriodSeconds`, 30 s on Kubernetes; 30 s on ECS via
+`stopTimeout`), with headroom to close the connections.
+
+What doesn't finish in time isn't lost: the lease expires and another
+worker's `reap` returns the item, counting an attempt. The price is the item
+running again, perhaps having already done part of the work — the reason for
+section 4.
+
+Rolling deploys are safe: keys don't change between versions of this beta,
+and each version runs its own scripts (ioredis calls them by the SHA of their
+content). If a future version changes the key format, the
+[CHANGELOG](../CHANGELOG.md) will say so.
+
+## 4. The handler
+
+### Idempotent
+
+Delivery is **at-least-once**: an item can run more than once (worker
+crashed after sending and before the `ack`, lease expired, Valkey failover).
+The handler has to tolerate that. For a send to Meta, store
+`item.id` → `wamid` before the `ack` and skip the send if it already exists.
+
+### `leaseMs`
+
+The lease is renewed every `leaseMs / 3` while the handler runs, so it does
+**not** limit how long the handler takes. It is how long an item stays stuck
+when the process dies. 30 s is a good start.
+
+Below ~3 s, a long event loop pause (GC, heavy synchronous code) can let the
+lease expire with the handler still alive: another worker claims the item,
+both run, and the first gets `false` from `ack` (the `stale` counter). If
+`stale` grows, the lease is too short or the event loop is blocking.
+
+### `maxAttempts`, `backoffMs` and `isTerminal`
+
+- Network error or 5xx: throw, and the item comes back after `backoffMs`. Use
+  jitter (see the README) so retries of many items don't land together.
+- `429` with `Retry-After`: `throw new GroupedDefer(ms)`, which doesn't use
+  up an attempt.
+- An error that won't get better (invalid phone number, rejected template):
+  `isTerminal` recognizes it and the item is dropped right away.
+- An item that **crashes the process** (out of memory, `process.exit`)
+  never reaches the `catch`. `reap` returns it with one more attempt and, on
+  the last one, drops it (`dropped`), like an ordinary error.
+
+### Dropped items are gone
+
+There is no DLQ in this beta: a dropped item leaves the queue along with its
+payload. If it needs to be investigated or reprocessed, write it to your own
+database in the handler, on the last attempt:
+
+```ts
+handler: async (item) => {
+  try {
+    await send(item);
+  } catch (err) {
+    if (item.attempts + 1 >= MAX_ATTEMPTS) await deadLetters.insert(item, err);
+    throw err;
+  }
+},
+```
+
+An item dropped by `reap` (the one that crashed the process) doesn't go
+through the handler; it shows up only in the `dropped` counter.
+
+### Sensitive data
+
+The payload is stored in plain text in Valkey, in the AOF and in snapshots.
+Use TLS and a password (or IAM) on Valkey, and prefer storing ids over storing
+message content or personal data.
+
+## 5. Observing
+
+`queue.stats()` is O(1): call it every 10–30 s and export it. Alerts worth
+having:
+
+| Signal | Alert when | Usually means |
+|---|---|---|
+| `oldestAwaitingMs` | exceeds the SLA (e.g. 60 s for conversations) | worker stopped, too few workers, or group rate too low |
+| `dropped` rate | > 0 sustained | external service refusing, bad payload, item that crashes the process |
+| `reaped` rate | > 0 sustained | processes dying with items in flight (OOM, deploy without `stop`) |
+| `stale` rate | > 0 | short lease or blocked event loop |
+| `inflight` | near `processes × concurrency` for a long time | slow handler: more workers or more concurrency |
+| Valkey memory | > 70% of `maxmemory` | backlog; `add` is going to fail with OOM |
+
+The counters only grow (Prometheus counter format); the rate is the
+derivative. fairqueue doesn't measure handler duration: measure it inside the
+handler.
+
+## Short checklist
+
+- [ ] `maxmemory-policy noeviction`, instance dedicated to queues
+- [ ] AOF `everysec` or a replica with automatic failover
+- [ ] A service other than ElastiCache Serverless (see [hosting.md](hosting.md))
+- [ ] Instance without cluster mode
+- [ ] `loadGroupedScripts` at startup
+- [ ] Dedicated blocking connection per worker, `maxRetriesPerRequest: null`
+- [ ] Producer with `enableOfflineQueue: false` in routes
+- [ ] `on("error")` on every connection
+- [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs` < orchestrator deadline
+- [ ] Handler idempotent by `item.id`
+- [ ] Store the item on the last attempt, if it must not disappear
+- [ ] `stats()` exported, alerts on delay and on `dropped`
+- [ ] TLS and password on Valkey; ids in the payload, not personal data

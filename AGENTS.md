@@ -1,0 +1,136 @@
+# fairqueue for agents
+
+How to install `@jacksonserafim/fairqueue` and wire it into a project. To
+work on fairqueue itself, start from the "Development" section of the
+[README](README.md), and write commit messages, docs and code comments in
+English.
+
+## Install the latest version
+
+The latest version is on the `beta` dist-tag. Check it before installing,
+because the version you remember may be stale:
+
+```bash
+npm view @jacksonserafim/fairqueue dist-tags   # { beta: '0.1.0-beta.N', ... }
+pnpm add @jacksonserafim/fairqueue@<beta version> ioredis
+```
+
+Pin the exact version in `package.json` (no `^`): in a `0.x` beta, a minor
+version can change the API. Before upgrading, read the
+[CHANGELOG](CHANGELOG.md) between the two versions; an entry marked
+**keys** requires draining the queue before the deploy.
+
+Requires Node 22+, `ioredis` 5 (peer dependency), and Redis 6.2+ or Valkey,
+without cluster mode.
+
+## Wire it into a service
+
+Each step ends in a state you can check.
+
+1. **Choose the queue mode.** `ordered: true` when the items of a `sub`
+   must run in order, one at a time (the messages of a conversation);
+   `ordered: false` when not. The `group` is the key for fairness and quota
+   (the WhatsApp phone number, the tenant); `ratePerSecond`/`burst` is each
+   group's quota. Done when every queue has `name`, `ordered`, `leaseMs`
+   and, if there is an external limit, `ratePerSecond` and `burst`.
+
+2. **Create the connections and check the server at startup.**
+
+   ```ts
+   import { Redis } from "ioredis";
+   import {
+     defineGroupedCommands,
+     GroupedQueue,
+     loadGroupedScripts,
+     startGroupedWorker,
+   } from "@jacksonserafim/fairqueue";
+
+   const redis = defineGroupedCommands(new Redis(process.env.VALKEY_URL!));
+   redis.on("error", (err) => log.warn({ err }, "valkey connection error"));
+   await loadGroupedScripts(redis);
+   const policy = /maxmemory_policy:(\S+)/.exec(await redis.info("memory"))?.[1];
+   if (policy !== undefined && policy !== "noeviction") {
+     throw new Error(`Valkey maxmemory-policy is ${policy}; fairqueue needs noeviction`);
+   }
+
+   const queue = new GroupedQueue(redis, {
+     name: "replies",
+     ordered: true,
+     ratePerSecond: 80,
+     burst: 2,
+     leaseMs: 30_000,
+   });
+   ```
+
+   Done when the process starts without errors against the environment's
+   Valkey.
+
+3. **Produce.** `add` is idempotent by `id`: use a stable id of the thing
+   (the message id), never a fresh UUID per attempt. The `payload` is a
+   string; store ids, not content or personal data.
+
+   ```ts
+   await queue.add({ id: message.id, group: phoneId, sub: conversationId, payload: JSON.stringify({ messageId: message.id }) });
+   ```
+
+   In an HTTP route, the producer's client uses
+   `new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 1 })`,
+   so the route fails fast while Valkey is down.
+
+4. **Consume.** One **dedicated** blocking connection per worker, with
+   `maxRetriesPerRequest: null`.
+
+   ```ts
+   const blocking = new Redis(process.env.VALKEY_URL!, { maxRetriesPerRequest: null });
+   blocking.on("error", (err) => log.warn({ err }, "valkey connection error"));
+   const worker = startGroupedWorker({
+     queue,
+     blocking,
+     concurrency: 10,
+     maxAttempts: 5,
+     backoffMs: (n) => Math.min(60_000, 1000 * 2 ** (n - 1)) * (0.5 + Math.random() / 2),
+     isTerminal: (err) => err instanceof InvalidRecipientError,
+     log, // a pino logger works as is
+     handler: async (item) => {
+       // idempotent by item.id: it may run more than once
+     },
+   });
+   ```
+
+   In the handler: throwing = retry after `backoffMs`; `throw new
+   GroupedDefer(ms)` = defer without spending an attempt (a `429` with
+   `Retry-After`); `isTerminal` = drop right away. A dropped item is
+   **gone**, payload included: if it must not disappear, save it to your
+   database when `item.attempts + 1 >= maxAttempts`, before rethrowing.
+
+5. **Shut down.** Done when SIGTERM waits for the items in flight:
+
+   ```ts
+   process.once("SIGTERM", async () => {
+     await worker.stop(); // drainTimeoutMs (25 s) below the orchestrator's grace period
+     await Promise.all([blocking.quit(), redis.quit()]);
+     process.exit(0);
+   });
+   ```
+
+6. **Observe.** Export `queue.stats()` every 10–30 s; alert on
+   `oldestAwaitingMs` and on the rate of `counters.dropped`.
+
+The integration is ready when all six steps hold and every item of the
+"Short checklist" in [docs/production.md](docs/production.md) is ticked.
+
+## When deciding
+
+- **Where to host Valkey**, or the provider refuses a command:
+  [docs/hosting.md](docs/hosting.md). ElastiCache Serverless does not work.
+- **A limit shared between queues** (campaign and replies on the same
+  phone number), or a limit that changes while the queue runs:
+  `splitBudget`, `setGroupRate`, and examples 6 and 7 in
+  [`examples/`](examples/).
+- **Batched writes** (delivery receipts): `createMicroBatcher`, example 4.
+- **Multi-step items** that keep their step: `GroupedDefer` with
+  `payload`, example 5.
+- **Burst size**: `burst ≥ ceil(ratePerSecond × 0.01) + 1` ("Sizing the
+  burst" in the README).
+- **What does not exist yet** (DLQ, `pause`, cluster, priority, cron):
+  "What the queue covers" and "Status" in the README.

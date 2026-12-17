@@ -1,0 +1,64 @@
+# The Lua scripts
+
+Each `*.lua` file here is a command (`ack-claim.lua` → `gqAckClaim`), and
+`lib/` holds the functions they share. `pnpm lua` builds, checks and
+writes `src/generated/scripts.ts`; do not edit the generated file. Each
+script's header declares what it includes and what it receives:
+
+```lua
+--- @include "common"   -- from lib/, only once per script
+--- @arg id             -- ARGV[1]; Lua reads ARG.id, TS passes { id }
+--- @rest leases        -- the rest of ARGV, starting at ARGV[REST]
+```
+
+The check (`tools/lua.ts`) runs in `pnpm lua`, in `pnpm build` and in the
+tests. It parses each built script as Lua 5.1, Valkey's version, and
+rejects globals outside the Valkey API (a mistyped name, an assignment without
+`local`), an undeclared `ARG.x`, an argument declared and never read, and `ARGV`
+read directly outside a `@rest`. What it does not see is behavior: that is
+what the tests against a real Valkey are for.
+
+## The model
+
+The scripts of the grouped engine. Each operation is ONE
+Lua script: Valkey runs it atomically, so "take the next one in turn" has
+no race between workers and needs no lock at all.
+
+The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single slot):
+
+- `item:<id>`   hash — payload, group, subgroup, attempts, cost, deadline
+- `sub:<g>:<s>` FIFO list of the subgroup's ids
+- `subs:<g>`    zset of the group's subgroups with work, score = ready at
+- `ready`       zset of groups, score = when the group can be served
+- `bucket:<g>`  hash of the group's token bucket
+- `rate:<g>`    hash of the group's OWN rate and burst; without it, the
+                queue's apply (what `claim` receives)
+- `inflight`    zset of items in flight, score = lease end
+- `enq`         zset of awaiting items, score = ready at (metrics)
+- `wake`        zset that wakes idle workers (BZPOPMIN): `now`
+                with score 0 when there is work ready, `next` with the
+                time of the next deferred item. Two members at most
+- `count`       hash of the counters (done, dropped, retried, deferred,
+                reaped, stale), which only grow
+- `reaping`     short lock that allows one `reap` per interval
+- `armed`       `<time>|<worker>`: an idle worker is already waiting until that
+                time, so a deferred item due later needs no
+                signal; expires on its own if the worker disappears
+
+Owner: `claim` gives each item a token (`tk` in the hash, a per-item
+counter). `ack`, `fail` and `extend` only work with the current token; `reap` and
+`fail` advance it. A worker that lost the lease can no longer touch the item
+someone else took.
+
+ORDERED mode: the subgroup's head stays in the list until `ack`, and the
+subgroup leaves `subs:<g>` while it is in flight — concurrency 1 per
+subgroup. Invariant: a non-empty subgroup is scheduled in `subs:<g>` OR
+has its head in flight. UNORDERED mode: the head leaves on `claim`.
+
+The rotation: serving a group re-scores it to "now", with the
+microsecond fraction of `TIME` (plus 1 µs per item served in the same `claim`,
+which remains eligible within it), so whoever had been waiting longest comes
+first — a group with 10k items does not hold back the one that has one, not even when
+the `claim`s are one item each (`ackAndPoll`).
+
+The clock is the server's `TIME`, the only one all hosts share.
