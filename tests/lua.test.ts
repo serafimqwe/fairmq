@@ -20,6 +20,7 @@ describe("lua build", () => {
   it("registers one command per script, the ones GroupedRedis declares", () => {
     const declared: Array<keyof GroupedRedis & string> = [
       "gqAdd",
+      "gqAddMany",
       "gqClaim",
       "gqAck",
       "gqAckClaim",
