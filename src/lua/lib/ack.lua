@@ -28,8 +28,8 @@ local function ack(id, tk, ordered, outcome, now, dead)
   if nextId then
     local nb = tonumber(redis.call('HGET', P .. 'item:' .. nextId, 'nb')) or 0
     if nb < now then nb = now end
-    schedule(g, s, nb)
-    wake(nb, now)
+    local readyAt = schedule(g, s, nb)
+    if readyAt then wake(readyAt, now) end
   end
   return 1
 end

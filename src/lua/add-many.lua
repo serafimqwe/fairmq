@@ -7,7 +7,7 @@ local now = nowMs()
 local added = {}
 local readyNow, nextAt = false, nil
 for i = REST, #ARGV, 6 do
-  local at = addItem(
+  local at, readyAt = addItem(
     ARGV[i],
     ARGV[i + 1],
     ARGV[i + 2],
@@ -18,10 +18,10 @@ for i = REST, #ARGV, 6 do
     now
   )
   added[#added + 1] = at and 1 or 0
-  if at and at <= now then
+  if readyAt and readyAt <= now then
     readyNow = true
-  elseif at and (nextAt == nil or at < nextAt) then
-    nextAt = at
+  elseif readyAt and (nextAt == nil or readyAt < nextAt) then
+    nextAt = readyAt
   end
 end
 -- The same `wake` state as one `add` per item: `now` if any is ready, `next` at the earliest deferred one.
