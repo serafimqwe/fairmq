@@ -138,12 +138,25 @@ interface ValkeyCounters {
   cpuMs: number;
 }
 
+/** The `field:value` lines of an INFO reply. */
+function infoFields(info: string): Map<string, string> {
+  const fields = new Map<string, string>();
+  for (const line of info.split("\r\n")) {
+    const colon = line.indexOf(":");
+    if (colon > 0) {
+      fields.set(line.slice(0, colon), line.slice(colon + 1));
+    }
+  }
+  return fields;
+}
+
 async function counters(redis: Redis): Promise<ValkeyCounters> {
-  const stats = await redis.info("commandstats");
-  const cpu = await redis.info("cpu");
+  const stats = infoFields(await redis.info("commandstats"));
+  const cpu = infoFields(await redis.info("cpu"));
+  // cmdstat_evalsha:calls=12,usec=345,...
   const calls = (cmd: string) =>
-    Number(new RegExp(`cmdstat_${cmd}:calls=(\\d+)`).exec(stats)?.[1] ?? 0);
-  const num = (field: string) => Number(new RegExp(`${field}:([\\d.]+)`).exec(cpu)?.[1] ?? 0);
+    Number(/calls=(\d+)/.exec(stats.get(`cmdstat_${cmd}`) ?? "")?.[1] ?? 0);
+  const num = (field: string) => Number(cpu.get(field) ?? 0);
   return {
     scripts: calls("evalsha") + calls("eval"),
     blocking: calls("blpop") + calls("bzpopmin"),

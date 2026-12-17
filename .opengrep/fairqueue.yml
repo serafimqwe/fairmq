@@ -1,0 +1,53 @@
+# Project rules for Opengrep, next to the community rules CI downloads.
+# They cover what those rules miss: the community rules predate `node:`
+# imports, and only fairqueue knows what its library code must never do.
+rules:
+  - id: no-dynamic-code
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      `eval`, `new Function` and string timers run code built at runtime. The
+      library never needs them.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: setTimeout("...", ...)
+      - pattern: setInterval("...", ...)
+
+  - id: no-child-process-in-library
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      The library must not start processes. Only the benchmark and the tools
+      may use child_process.
+    paths:
+      include: ["/src/**"]
+    pattern-either:
+      - pattern: import $X from "node:child_process"
+      - pattern: import * as $X from "node:child_process"
+      - pattern: import { $...X } from "node:child_process"
+      - pattern: import "node:child_process"
+      - pattern: import $X from "child_process"
+      - pattern: import { $...X } from "child_process"
+      - pattern: require("node:child_process")
+      - pattern: require("child_process")
+
+  - id: weak-hash
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: MD5 and SHA-1 are broken; use SHA-256 or better.
+    pattern-either:
+      - pattern: $C.createHash("md5")
+      - pattern: $C.createHash("sha1")
+      - pattern: createHash("md5")
+      - pattern: createHash("sha1")
+
+  - id: insecure-random-in-library
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Ids and owner tokens in the library come from node:crypto
+      (`randomUUID`), so they cannot be predicted or collide.
+    paths:
+      include: ["/src/**"]
+    pattern: Math.random()

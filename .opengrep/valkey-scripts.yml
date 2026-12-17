@@ -1,0 +1,81 @@
+# Rules for the Lua scripts in src/lua/. Each script runs atomically: while it
+# runs, Valkey serves no other client, so a script must stay O(small) and
+# touch only the keys of its own queue.
+rules:
+  - id: lua-forbidden-command
+    languages: [lua]
+    severity: ERROR
+    message: >-
+      `$CMD` scans the whole keyspace or administers the server. A queue
+      script must never run it.
+    patterns:
+      - pattern-either:
+          - pattern: redis.call($CMD, ...)
+          - pattern: redis.pcall($CMD, ...)
+      - metavariable-regex:
+          metavariable: $CMD
+          regex: (?i)^['"](KEYS|SCAN|FLUSHALL|FLUSHDB|DEBUG|CONFIG|SHUTDOWN|SCRIPT|FUNCTION|CLIENT|MONITOR|SWAPDB|MOVE|MIGRATE|RENAME|RENAMENX)['"]$
+
+  - id: lua-dynamic-command
+    languages: [lua]
+    severity: ERROR
+    message: >-
+      The command name must be a literal, so the rules above and a reader can
+      see every command a script runs.
+    patterns:
+      - pattern-either:
+          - pattern: redis.call($CMD, ...)
+          - pattern: redis.pcall($CMD, ...)
+      - metavariable-regex:
+          metavariable: $CMD
+          regex: ^[^'"]
+
+  - id: lua-literal-key
+    languages: [lua]
+    severity: ERROR
+    message: >-
+      Build every key from the queue prefix (`P .. 'name'`, with `P = KEYS[1]`).
+      A literal key is shared by every queue on the server.
+    patterns:
+      - pattern-either:
+          - pattern: redis.call($CMD, $KEY, ...)
+          - pattern: redis.pcall($CMD, $KEY, ...)
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: ^['"]
+
+  - id: lua-unbounded-range
+    languages: [lua]
+    severity: ERROR
+    message: >-
+      An unbounded range is O(N) in the queue size, and the script blocks
+      Valkey for all of it. Pass `LIMIT` or a small fixed range.
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: redis.call('ZRANGEBYSCORE', ...)
+              - pattern: redis.call('ZREVRANGEBYSCORE', ...)
+              - pattern: redis.call('ZRANGEBYLEX', ...)
+          - pattern-not: redis.call($C, $K, $A, $B, 'LIMIT', ...)
+          - pattern-not: redis.call($C, $K, $A, $B, 'WITHSCORES', 'LIMIT', ...)
+      - pattern: redis.call($C, $K, 0, -1, ...)
+      - pattern: redis.call('HGETALL', ...)
+      - pattern: redis.call('SMEMBERS', ...)
+
+  - id: lua-pcall
+    languages: [lua]
+    severity: ERROR
+    message: >-
+      `redis.pcall` turns a failed command into a value the script must check.
+      Use `redis.call`, which aborts the script and reports the error.
+    pattern: redis.pcall(...)
+
+  - id: lua-nondeterministic
+    languages: [lua]
+    severity: ERROR
+    message: >-
+      Take the time from `redis.call('TIME')` (see `nowMs` in lib/common.lua).
+      `math.random` in a script is not a source of randomness.
+    pattern-either:
+      - pattern: math.random(...)
+      - pattern: math.randomseed(...)

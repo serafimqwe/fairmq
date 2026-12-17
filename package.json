@@ -51,7 +51,9 @@
     "lint": "oxlint --deny-warnings && pnpm lint:lua",
     "lint:lua": "tsx tools/build-lua.ts --check --emit node_modules/.cache/lua-lint && selene node_modules/.cache/lua-lint",
     "format": "oxfmt . && stylua src/lua",
-    "format:check": "oxfmt --check . && stylua --check src/lua"
+    "format:check": "oxfmt --check . && stylua --check src/lua",
+    "sast": "sh tools/opengrep-rules.sh && opengrep scan --error --quiet --exclude=src/generated --exclude=.opengrep-rules --exclude=dist --exclude=docs/api --exclude=docs/.vitepress/cache --exclude=docs/.vitepress/dist --exclude-rule=opengrep-rules.javascript.lang.security.audit.unsafe-formatstring --config .opengrep --config .opengrep-rules/javascript/lang --config .opengrep-rules/typescript/lang --config .opengrep-rules/generic/secrets --config .opengrep-rules/yaml/github-actions .",
+    "audit:deps": "osv-scanner scan source --lockfile=pnpm-lock.yaml"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.3.0",

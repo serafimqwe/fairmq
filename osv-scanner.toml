@@ -1,0 +1,63 @@
+# Reviewed advisories osv-scanner may skip. Every entry is a dev dependency
+# of the docs site that never ships in the npm package, and expires so it
+# gets reviewed again.
+
+[[IgnoredVulns]]
+id = "GHSA-4w7w-66w2-5vf9"
+ignoreUntil = 2027-03-31
+reason = "vite 5, pinned by VitePress 1.6 (docs only). Affects the dev server, not the static build. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-587h-7wmj-h5pm"
+ignoreUntil = 2027-03-31
+reason = "vite 5, pinned by VitePress 1.6 (docs only). Affects the dev server, not the static build. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-698v-4r3x-3vcv"
+ignoreUntil = 2027-03-31
+reason = "vite 5, pinned by VitePress 1.6 (docs only). Affects the dev server, not the static build. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-9jrq-w75r-8gcw"
+ignoreUntil = 2027-03-31
+reason = "vite 5, pinned by VitePress 1.6 (docs only). Affects the dev server, not the static build. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-fx2h-pf6j-xcff"
+ignoreUntil = 2027-03-31
+reason = "vite 5, pinned by VitePress 1.6 (docs only). Affects the dev server, not the static build. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-p4f5-76q4-ffq7"
+ignoreUntil = 2027-03-31
+reason = "vite 5, pinned by VitePress 1.6 (docs only). Affects the dev server, not the static build. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-r825-w8mm-5pxw"
+ignoreUntil = 2027-03-31
+reason = "vite 5, pinned by VitePress 1.6 (docs only). Affects the dev server, not the static build. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-rq7h-c2jc-7f22"
+ignoreUntil = 2027-03-31
+reason = "vite 5, pinned by VitePress 1.6 (docs only). Affects the dev server, not the static build. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-v6wh-96g9-6wx3"
+ignoreUntil = 2027-03-31
+reason = "vite 5, pinned by VitePress 1.6 (docs only). Affects the dev server, not the static build. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-67mh-4wv8-2f99"
+ignoreUntil = 2027-03-31
+reason = "esbuild 0.21, pinned by VitePress 1.6 through vite 5 (docs only). Affects the dev server. Fixed by moving to VitePress 2."
+
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-03-31
+reason = "minimatch 10, from TypeDoc (docs only). ReDoS on glob patterns, and TypeDoc only reads globs from our own config."
+
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2027-03-31
+reason = "minimatch 10, from TypeDoc (docs only). ReDoS on glob patterns, and TypeDoc only reads globs from our own config."
