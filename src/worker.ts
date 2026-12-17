@@ -76,8 +76,8 @@ export interface GroupedWorker {
 export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   const { queue, log, blocking } = opts;
   let running = true;
-  const held = new Map<string, GroupedItem>();
-  let reserved = 0;
+  const inFlight = new Map<string, GroupedItem>();
+  let slotsPromisedToPoll = 0;
   let slotFreed: (() => void) | null = null;
   const maxIdleMs = (opts.idleWaitSeconds ?? 5) * 1000;
   const graceMs = opts.blockingGraceMs ?? 2000;
@@ -87,7 +87,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   let blockingId: number | null = null;
   let canUnblock = true;
   let waiting = false;
-  let waitSeq = 0;
+  let latestWaitId = 0;
   const refreshId = () => {
     blocking
       .client("ID")
@@ -104,15 +104,15 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   }
 
   // `CLIENT UNBLOCK` can land before the `BZPOPMIN` it targets and return 0, so retry while the wait stands.
-  function interrupt(seq: number, tries = 0): void {
-    if (!waiting || seq !== waitSeq || blockingId === null || !canUnblock) {
+  function interrupt(waitId: number, tries = 0): void {
+    if (!waiting || waitId !== latestWaitId || blockingId === null || !canUnblock) {
       return;
     }
     queue
       .unblock(blockingId)
       .then((done) => {
         if (!done && tries < 100) {
-          setTimeout(() => interrupt(seq, tries + 1), 2);
+          setTimeout(() => interrupt(waitId, tries + 1), 2);
         }
       })
       .catch((error: unknown) => {
@@ -140,11 +140,11 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
 
   const keepAlive = setInterval(
     () => {
-      if (held.size === 0) {
+      if (inFlight.size === 0) {
         return;
       }
       queue
-        .extend([...held.values()])
+        .extend([...inFlight.values()])
         .then((lostIds) => {
           for (const id of lostIds) {
             log.warn({ err: null, itemId: id }, "grouped lease lost");
@@ -156,7 +156,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   );
 
   function freeSlots(): number {
-    return opts.concurrency - held.size - reserved;
+    return opts.concurrency - inFlight.size - slotsPromisedToPoll;
   }
 
   function notifySlot(): void {
@@ -165,7 +165,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     wake?.();
   }
 
-  async function settle(item: GroupedItem): Promise<GroupedOutcome | null> {
+  async function settle(item: GroupedItem): Promise<GroupedOutcome | "requeued"> {
     try {
       await opts.handler(item);
       return "done";
@@ -187,7 +187,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         if (!moved) {
           log.warn({ err: null, itemId: item.id }, "grouped lease lost before defer");
         }
-        return null;
+        return "requeued";
       }
       const terminal = error instanceof Error && opts.isTerminal?.(error) === true;
       if (terminal || tries >= opts.maxAttempts) {
@@ -201,7 +201,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       if (!moved) {
         log.warn({ err: null, itemId: item.id }, "grouped lease lost before retry");
       }
-      return null;
+      return "requeued";
     }
   }
 
@@ -212,16 +212,16 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       }
       return [];
     }
-    const extra = Math.max(0, freeSlots());
-    reserved += extra;
+    const extraSlots = Math.max(0, freeSlots());
+    slotsPromisedToPoll += extraSlots;
     try {
-      const poll = await queue.ackAndPoll(item.id, item.token, extra + 1, outcome);
+      const poll = await queue.ackAndPoll(item.id, item.token, extraSlots + 1, outcome);
       if (!poll.acked) {
         lost(item);
       }
       return poll.items;
     } finally {
-      reserved -= extra;
+      slotsPromisedToPoll -= extraSlots;
     }
   }
 
@@ -230,18 +230,18 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   }
 
   function launch(item: GroupedItem): void {
-    held.set(item.id, item);
+    inFlight.set(item.id, item);
     void (async () => {
       let next: Array<GroupedItem> = [];
       try {
         const outcome = await settle(item);
-        if (outcome !== null) {
+        if (outcome !== "requeued") {
           next = await finish(item, outcome);
         }
       } catch (error) {
         log.error({ err: error, itemId: item.id }, "grouped item bookkeeping failed");
       } finally {
-        held.delete(item.id);
+        inFlight.delete(item.id);
         for (const n of next) {
           launch(n);
         }
@@ -255,14 +255,14 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       return;
     }
     const precise = canUnblock && blockingId !== null;
-    const serverSeconds = precise ? ms / 1000 + 1 : Math.max(ms / 1000, 0.01);
+    const fallbackTimeoutSeconds = precise ? ms / 1000 + 1 : Math.max(ms / 1000, 0.01);
     waiting = true;
-    const seq = ++waitSeq;
-    const pop = blocking.bzpopmin(queue.wakeKey, serverSeconds).catch(() => null);
-    const timer = precise ? setTimeout(() => interrupt(seq), ms) : undefined;
+    const waitId = ++latestWaitId;
+    const pop = blocking.bzpopmin(queue.wakeKey, fallbackTimeoutSeconds).catch(() => null);
+    const timer = precise ? setTimeout(() => interrupt(waitId), ms) : undefined;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const stuck = new Promise<"stuck">((resolve) => {
-      watchdog = setTimeout(() => resolve("stuck"), serverSeconds * 1000 + graceMs);
+      watchdog = setTimeout(() => resolve("stuck"), fallbackTimeoutSeconds * 1000 + graceMs);
     });
     try {
       if ((await Promise.race([pop, stuck])) === "stuck") {
@@ -296,7 +296,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         continue;
       }
       let poll: GroupedPoll;
-      reserved += free;
+      slotsPromisedToPoll += free;
       try {
         poll = await queue.poll(free, workerId);
       } catch (error) {
@@ -304,7 +304,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         await sleep(500);
         continue;
       } finally {
-        reserved -= free;
+        slotsPromisedToPoll -= free;
       }
       for (const item of poll.items) {
         launch(item);
@@ -317,17 +317,17 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
 
   return {
     get active() {
-      return held.size;
+      return inFlight.size;
     },
     async stop() {
       running = false;
       clearInterval(reaper);
       blocking.off("ready", refreshId);
-      interrupt(waitSeq);
+      interrupt(latestWaitId);
       notifySlot();
       await loop;
       const deadline = Date.now() + (opts.drainTimeoutMs ?? 25_000);
-      while (held.size > 0 && Date.now() < deadline) {
+      while (inFlight.size > 0 && Date.now() < deadline) {
         await sleep(50);
       }
       clearInterval(keepAlive);

@@ -2,8 +2,8 @@
 
 local function ack(id, tk, ordered, outcome, now)
   local key = P .. 'item:' .. id
-  local f = redis.call('HMGET', key, 'g', 's', 'tk')
-  if not f[1] or f[3] ~= tk then
+  local g, s, owner = unpack(redis.call('HMGET', key, 'g', 's', 'tk'))
+  if not g or owner ~= tk then
     count('stale')
     return 0
   end
@@ -12,7 +12,6 @@ local function ack(id, tk, ordered, outcome, now)
   redis.call('DEL', key)
   count(outcome)
   if ordered ~= '1' then return 1 end
-  local g, s = f[1], f[2]
   local sk = subKey(g, s)
   if redis.call('LINDEX', sk, 0) == id then
     redis.call('LPOP', sk)

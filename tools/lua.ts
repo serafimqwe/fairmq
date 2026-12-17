@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import luaparse from "luaparse";
 
-const GLOBALS = new Set([
+const VALKEY_LUA_GLOBALS = new Set([
   "redis",
   "KEYS",
   "ARGV",
@@ -169,11 +169,10 @@ function nodeProblems(
   node: luaparse.Node,
   script: CheckedScript,
   prologueLines: number,
-  used: Set<string>,
 ): Array<string> {
   const line = node.loc?.start.line ?? 0;
   const problems: Array<string> = [];
-  if (node.type === "Identifier" && !isLocal(node) && !GLOBALS.has(node.name)) {
+  if (node.type === "Identifier" && !isLocal(node) && !VALKEY_LUA_GLOBALS.has(node.name)) {
     problems.push(`line ${line}: global \`${node.name}\` (missing \`local\` or a typo?)`);
   }
   if (
@@ -189,7 +188,6 @@ function nodeProblems(
     node.base.type === "Identifier" &&
     node.base.name === "ARG"
   ) {
-    used.add(node.identifier.name);
     if (!script.args.includes(node.identifier.name)) {
       problems.push(`line ${line}: ARG.${node.identifier.name} is not declared`);
     }
@@ -211,14 +209,22 @@ export function checkScript(script: CheckedScript): void {
   }
   const prologueLines = prologue(script.args, script.rest).split("\n").length;
   const problems: Array<string> = [];
-  const used = new Set<string>();
   for (const node of nodes) {
     if (!fieldNames.has(node)) {
-      problems.push(...nodeProblems(node, script, prologueLines, used));
+      problems.push(...nodeProblems(node, script, prologueLines));
     }
   }
+  const argsRead = new Set(
+    nodes.flatMap((node) =>
+      node.type === "MemberExpression" &&
+      node.base.type === "Identifier" &&
+      node.base.name === "ARG"
+        ? [node.identifier.name]
+        : [],
+    ),
+  );
   for (const arg of script.args) {
-    if (!used.has(arg)) {
+    if (!argsRead.has(arg)) {
       problems.push(`@arg ${arg} is never read`);
     }
   }

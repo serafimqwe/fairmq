@@ -10,16 +10,16 @@ local guard = tonumber(ARG.guardMs)
 local maxAttempts = tonumber(ARG.maxAttempts)
 if guard > 0 and not redis.call('SET', P .. 'reaping', '1', 'NX', 'PX', guard) then return -1 end
 local now = nowMs()
-local dead = redis.call('ZRANGEBYSCORE', P .. 'inflight', '-inf', now, 'LIMIT', 0, max)
-for _, id in ipairs(dead) do
-  local f = redis.call('HMGET', P .. 'item:' .. id, 'att', 'tk')
+local expired = redis.call('ZRANGEBYSCORE', P .. 'inflight', '-inf', now, 'LIMIT', 0, max)
+for _, id in ipairs(expired) do
+  local attempts, tk = unpack(redis.call('HMGET', P .. 'item:' .. id, 'att', 'tk'))
   -- Expired on its last attempt: the item crashes the worker, so it never reaches `fail`.
-  if maxAttempts > 0 and f[2] and (tonumber(f[1]) or 0) + 1 >= maxAttempts then
-    ack(id, f[2], ARG.ordered, 'dropped', now)
+  if maxAttempts > 0 and tk and (tonumber(attempts) or 0) + 1 >= maxAttempts then
+    ack(id, tk, ARG.ordered, 'dropped', now)
   elseif retry(id, ARG.ordered, now, true, now) == 1 then
     count('reaped')
   end
 end
 -- A full sweep may have left more: release the lock so the next reap follows at once.
-if #dead >= max then redis.call('DEL', P .. 'reaping') end
-return #dead
+if #expired >= max then redis.call('DEL', P .. 'reaping') end
+return #expired

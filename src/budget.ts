@@ -68,8 +68,9 @@ export function splitBudget<S extends BudgetShare>(
     throw new RangeError("splitBudget needs positive weights");
   }
   const steady = opts.limitPerSecond - (opts.headroomPerSecond ?? 0);
-  const fitsWorst = (opts.limitPerSecond - 2 * shares.length) / (1 + slack);
-  const available = Math.min(steady, fitsWorst);
+  // A slice's worst second is its rate plus its burst, and burst <= rate * slack + 2.
+  const fitsWorstSecond = (opts.limitPerSecond - 2 * shares.length) / (1 + slack);
+  const available = Math.min(steady, fitsWorstSecond);
   if (!(available > 0)) {
     throw new RangeError(`limit ${opts.limitPerSecond}/s leaves nothing to split`);
   }

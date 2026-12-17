@@ -223,7 +223,17 @@ async function run(s: Scenario): Promise<Result> {
   const procs = await Promise.all(
     Array.from({ length: s.procs }, () => spawn({ ...s.proc, url: VALKEY_URL, name })),
   );
-  const all = () => procs.flatMap((p) => p.records);
+  const all = () =>
+    procs.flatMap((p) =>
+      p.records.map(([sub, group, seq, startedAt, endedAt, dueAt]) => ({
+        sub,
+        group,
+        seq,
+        startedAt,
+        endedAt,
+        dueAt,
+      })),
+    );
   if (s.feed === "live") {
     const t = Date.now();
     produced = await s.produce(queue);
@@ -242,8 +252,8 @@ async function run(s: Scenario): Promise<Result> {
   await Promise.all(procs.map((p) => stopProc(p.child)));
   const records = all();
 
-  const starts = records.map((r) => r[3]);
-  const ends = records.map((r) => r[4]);
+  const starts = records.map((r) => r.startedAt);
+  const ends = records.map((r) => r.endedAt);
   const busy = records.length > 0 ? (Math.max(...ends) - Math.min(...starts)) / 1000 : wall;
   const items = Math.max(records.length, 1);
   const result: Result = {
@@ -262,21 +272,21 @@ async function run(s: Scenario): Promise<Result> {
   };
 
   if (s.key === "delayed") {
-    const late = records.map((r) => r[3] - r[5]).toSorted((a, b) => a - b);
+    const late = records.map((r) => r.startedAt - r.dueAt).toSorted((a, b) => a - b);
     result.lateness = { p50: pct(late, 50), p99: pct(late, 99), max: late.at(-1) ?? 0 };
   }
   if (s.proc.ordered) {
-    const bySub = new Map<string, Array<ItemRecord>>();
+    const bySub = new Map<string, typeof records>();
     for (const r of records) {
-      bySub.set(r[0], [...(bySub.get(r[0]) ?? []), r]);
+      bySub.set(r.sub, [...(bySub.get(r.sub) ?? []), r]);
     }
     let violations = 0;
     for (const list of bySub.values()) {
-      list.sort((a, b) => a[2] - b[2]);
+      list.sort((a, b) => a.seq - b.seq);
       for (let i = 1; i < list.length; i++) {
         const prev = list[i - 1];
         const cur = list[i];
-        if (cur[3] < prev[4]) {
+        if (cur.startedAt < prev.endedAt) {
           violations++;
         }
       }
@@ -288,8 +298,8 @@ async function run(s: Scenario): Promise<Result> {
     const to = Math.max(...ends);
     const byGroup = new Map<string, number>();
     for (const r of records) {
-      if (r[3] >= from && r[3] <= to) {
-        byGroup.set(r[1], (byGroup.get(r[1]) ?? 0) + 1);
+      if (r.startedAt >= from && r.startedAt <= to) {
+        byGroup.set(r.group, (byGroup.get(r.group) ?? 0) + 1);
       }
     }
     const rates = [...byGroup.values()].map((n) => n / ((to - from) / 1000));

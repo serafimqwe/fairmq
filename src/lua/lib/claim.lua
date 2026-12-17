@@ -5,36 +5,36 @@ local function claim(want, lease, ordered, rate, burst, waiter)
   local fine = fineNowMs()
   local now = math.floor(fine)
   -- Groups served in this claim go to the back but stay eligible until its last step.
-  local window = string.format('%.3f', fine + (want + 1) / 1000)
+  local eligibleUntil = string.format('%.3f', fine + (want + 1) / 1000)
   local out = {}
   local got = 0
   local step = 0
   local guard = want * 4 + 8
   while got < want and guard > 0 do
     guard = guard - 1
-    local first = redis.call('ZRANGEBYSCORE', P .. 'ready', '-inf', window, 'LIMIT', 0, 1)
-    if #first == 0 then break end
-    local g = first[1]
+    local nextGroup =
+      redis.call('ZRANGEBYSCORE', P .. 'ready', '-inf', eligibleUntil, 'LIMIT', 0, 1)
+    if #nextGroup == 0 then break end
+    local g = nextGroup[1]
     local tokens = nil
-    local bkey = P .. 'bucket:' .. g
-    local own = redis.call('HMGET', P .. 'rate:' .. g, 'r', 'b')
-    local grate = tonumber(own[1]) or rate
-    local gburst = tonumber(own[2]) or burst
-    if grate > 0 then
-      local b = redis.call('HMGET', bkey, 't', 'at')
-      tokens = tonumber(b[1]) or gburst
-      local at = tonumber(b[2]) or now
-      tokens = math.min(gburst, tokens + (now - at) * grate / 1000)
+    local bucketKey = P .. 'bucket:' .. g
+    local ownRate, ownBurst = unpack(redis.call('HMGET', P .. 'rate:' .. g, 'r', 'b'))
+    local groupRate = tonumber(ownRate) or rate
+    local groupBurst = tonumber(ownBurst) or burst
+    if groupRate > 0 then
+      local saved, savedAt = unpack(redis.call('HMGET', bucketKey, 't', 'at'))
+      local elapsed = now - (tonumber(savedAt) or now)
+      tokens = math.min(groupBurst, (tonumber(saved) or groupBurst) + elapsed * groupRate / 1000)
     end
     if tokens ~= nil and tokens < 1 then
-      redis.call('HSET', bkey, 't', tokens, 'at', now)
-      redis.call('ZADD', P .. 'ready', now + math.ceil((1 - tokens) * 1000 / grate), g)
+      redis.call('HSET', bucketKey, 't', tokens, 'at', now)
+      redis.call('ZADD', P .. 'ready', now + math.ceil((1 - tokens) * 1000 / groupRate), g)
     else
-      local subs = redis.call('ZRANGEBYSCORE', P .. 'subs:' .. g, '-inf', now, 'LIMIT', 0, 1)
-      if #subs == 0 then
+      local dueSub = redis.call('ZRANGEBYSCORE', P .. 'subs:' .. g, '-inf', now, 'LIMIT', 0, 1)
+      if #dueSub == 0 then
         rescoreGroup(g, nil)
       else
-        local s = subs[1]
+        local s = dueSub[1]
         local sk = subKey(g, s)
         local id
         if ordered == '1' then
@@ -46,8 +46,9 @@ local function claim(want, lease, ordered, rate, burst, waiter)
           redis.call('ZREM', P .. 'subs:' .. g, s)
         else
           local key = P .. 'item:' .. id
-          local f = redis.call('HMGET', key, 'p', 'att', 'enq', 'nb', 'c')
-          if not f[1] then
+          local payload, attempts, enqueuedAt, notBefore, cost =
+            unpack(redis.call('HMGET', key, 'p', 'att', 'enq', 'nb', 'c'))
+          if not payload then
             if ordered == '1' then redis.call('LPOP', sk) end
             redis.call('ZREM', P .. 'enq', id)
             if redis.call('LLEN', sk) == 0 then redis.call('ZREM', P .. 'subs:' .. g, s) end
@@ -55,19 +56,19 @@ local function claim(want, lease, ordered, rate, burst, waiter)
             if ordered == '1' or redis.call('LLEN', sk) == 0 then
               redis.call('ZREM', P .. 'subs:' .. g, s)
             end
-            local tk = tostring(redis.call('HINCRBY', key, 'tk', 1))
+            local tk = nextToken(key)
             redis.call('ZADD', P .. 'inflight', now + lease, id)
             redis.call('ZREM', P .. 'enq', id)
             if tokens ~= nil then
-              redis.call('HSET', bkey, 't', tokens - tonumber(f[5]), 'at', now)
+              redis.call('HSET', bucketKey, 't', tokens - tonumber(cost), 'at', now)
             end
             out[#out + 1] = id
-            out[#out + 1] = f[1]
+            out[#out + 1] = payload
             out[#out + 1] = g
             out[#out + 1] = s
-            out[#out + 1] = f[2]
-            out[#out + 1] = f[3]
-            out[#out + 1] = f[4]
+            out[#out + 1] = attempts
+            out[#out + 1] = enqueuedAt
+            out[#out + 1] = notBefore
             out[#out + 1] = tk
             got = got + 1
           end
@@ -81,7 +82,7 @@ local function claim(want, lease, ordered, rate, burst, waiter)
   if waiter ~= nil then
     local head = redis.call('ZRANGE', P .. 'ready', 0, 0, 'WITHSCORES')
     local armed = redis.call('GET', P .. 'armed')
-    if armed and string.match(armed, '|(.*)$') == waiter then redis.call('DEL', P .. 'armed') end
+    if armed and armedBy(armed) == waiter then redis.call('DEL', P .. 'armed') end
     if #head > 0 then
       waitMs = math.max(0, math.ceil(tonumber(head[2]) - now))
       if got >= want then
