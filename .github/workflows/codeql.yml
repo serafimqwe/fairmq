@@ -11,8 +11,11 @@ permissions: {}
 
 jobs:
   analyze:
+    # Code scanning is free for public repositories only.
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       security-events: write
     strategy:
