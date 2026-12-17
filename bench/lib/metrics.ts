@@ -54,6 +54,70 @@ export async function snapshot(admin: Redis): Promise<ValkeySnapshot> {
   return snapshotFromInfo(String(await admin.call("INFO", "cpu", "stats", "commandstats")));
 }
 
+export interface MemoryInfo {
+  used: number;
+  peak: number;
+}
+
+export function memoryFromInfo(info: string): MemoryInfo {
+  const fields = parseInfo(info);
+  return {
+    used: Number(fields.get("used_memory") ?? 0),
+    peak: Number(fields.get("used_memory_peak") ?? 0),
+  };
+}
+
+export async function memoryInfo(admin: Redis): Promise<MemoryInfo> {
+  return memoryFromInfo(String(await admin.call("INFO", "memory")));
+}
+
+/** SLOWLOG keeps only commands at or over this; anything shorter is reported as "under it". */
+export const SLOWLOG_THRESHOLD_US = 100;
+
+const SLOWLOG_MAX_LEN = 10_000;
+
+export interface Slowest {
+  /** The longest single command, in ms; null when none reached the threshold. */
+  maxMs: number | null;
+  /** Commands at or over the threshold. */
+  count: number;
+  thresholdMs: number;
+}
+
+/** Logs the commands of the measured window from here on; `stop` reads them and restores the config. */
+export async function watchSlowCommands(admin: Redis): Promise<{ stop(): Promise<Slowest> }> {
+  const original = new Map<string, string>();
+  for (const name of ["slowlog-log-slower-than", "slowlog-max-len"]) {
+    const [, value] = (await admin.config("GET", name)) as Array<string>;
+    original.set(name, value);
+  }
+  await admin.config("SET", "slowlog-log-slower-than", String(SLOWLOG_THRESHOLD_US));
+  await admin.config("SET", "slowlog-max-len", String(SLOWLOG_MAX_LEN));
+  await admin.call("SLOWLOG", "RESET");
+  return {
+    async stop() {
+      // SAFETY: SLOWLOG GET replies [id, timestamp, duration µs, args, client, name] per entry.
+      const entries = (await admin.call("SLOWLOG", "GET", "-1")) as Array<[number, number, number]>;
+      for (const [name, value] of original) {
+        await admin.config("SET", name, value);
+      }
+      return slowestOf(entries.map((e) => Number(e[2])));
+    },
+  };
+}
+
+export function slowestOf(durationsUs: ReadonlyArray<number>): Slowest {
+  let max = -1;
+  for (const us of durationsUs) {
+    max = Math.max(max, us);
+  }
+  return {
+    maxMs: max < 0 ? null : max / 1000,
+    count: durationsUs.length,
+    thresholdMs: SLOWLOG_THRESHOLD_US / 1000,
+  };
+}
+
 export interface ValkeyDelta {
   cpuMs: number;
   netBytes: number;
@@ -97,9 +161,36 @@ function usToMs(us: number): number {
   return Math.round(us) / 1000;
 }
 
-/** Handler start minus due time, in ms; an item started early (clock jitter) counts as 0. */
+/** How early a start may be and still count as on time: the processes' clocks differ by this much. */
+export const EARLY_TOLERANCE_MS = 1;
+
+function isEarly(r: ItemRecord): boolean {
+  return r[3] - r[4] > EARLY_TOLERANCE_MS;
+}
+
+export interface EarlyStarts {
+  /** Items whose handler started before their due time: a correctness failure, like order. */
+  count: number;
+  /** The earliest start, in ms before its due time; 0 when none. */
+  maxMs: number;
+}
+
+export function earlyStarts(records: ReadonlyArray<ItemRecord>): EarlyStarts {
+  let count = 0;
+  let maxMs = 0;
+  for (const r of records) {
+    if (isEarly(r)) {
+      count++;
+      maxMs = Math.max(maxMs, r[3] - r[4]);
+    }
+  }
+  return { count, maxMs: round(maxMs, 3) };
+}
+
+/** Handler start minus due time, in ms, of the items started on time or late; early ones are `earlyStarts`. */
 export function latency(records: ReadonlyArray<ItemRecord>): Latency | null {
-  if (records.length === 0) {
+  const onTime = records.filter((r) => !isEarly(r));
+  if (onTime.length === 0) {
     return null;
   }
   const histogram = build({
@@ -107,7 +198,7 @@ export function latency(records: ReadonlyArray<ItemRecord>): Latency | null {
     highestTrackableValue: 3_600_000_000,
     numberOfSignificantValueDigits: 3,
   });
-  for (const [, , , dueAt, startedAt] of records) {
+  for (const [, , , dueAt, startedAt] of onTime) {
     histogram.recordValue(Math.max(0, Math.round((startedAt - dueAt) * 1000)));
   }
   const result: Latency = {

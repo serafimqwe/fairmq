@@ -77,6 +77,8 @@ export interface ValkeyInfo {
 export interface SessionArgs {
   rounds: number;
   scale: number;
+  /** `--full`: the methodology's item counts instead of the laptop-sized ones. */
+  full: boolean;
   workloads: Array<string>;
   url: string;
 }

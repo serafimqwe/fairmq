@@ -1,0 +1,10 @@
+{
+  "key": "noisy-neighbor",
+  "title": "1 tenant keeps a 10k backlog while 20 small tenants add 1 item/s each for 20 s, 4 processes × 16",
+  "requires": [],
+  "queue": { "ordered": false, "leaseMs": 30000 },
+  "workers": { "processes": 4, "concurrency": 16, "workMs": 5 },
+  "items": { "count": 10000, "groups": 1 },
+  "feed": { "mode": "noisy", "tenants": 20, "perSecond": 1 },
+  "durationMs": 20000
+}

@@ -25,14 +25,15 @@ With every role on its own cores (Linux, or best-effort inside Docker's VM on ma
 BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml run --rm bench
 ```
 
-| Option        | Default                    | What                                                  |
-| ------------- | -------------------------- | ----------------------------------------------------- |
-| `--drivers`   | every driver               | comma-separated driver names                          |
-| `--workloads` | every file in `workloads/` | comma-separated workload keys                         |
-| `--rounds`    | 5                          | interleaved rounds per workload                       |
-| `--scale`     | 1                          | multiplies item counts and durations (for smoke runs) |
-| `--out`       | `results/<date>-<sha>/`    | the session directory                                 |
-| `--url`       | `$REDIS_URL` or `:6390`    | the Valkey to measure; it is flushed before every run |
+| Option        | Default                    | What                                                                                             |
+| ------------- | -------------------------- | ------------------------------------------------------------------------------------------------ |
+| `--drivers`   | every driver               | comma-separated driver names                                                                     |
+| `--workloads` | every file in `workloads/` | comma-separated workload keys                                                                    |
+| `--rounds`    | 5                          | interleaved rounds per workload                                                                  |
+| `--scale`     | 1                          | multiplies item counts and durations (for smoke runs)                                            |
+| `--full`      | off                        | the methodology's counts where a workload keeps a smaller default (`memory`: 1M instead of 100k) |
+| `--out`       | `results/<date>-<sha>/`    | the session directory                                                                            |
+| `--url`       | `$REDIS_URL` or `:6390`    | the Valkey to measure; it is flushed before every run                                            |
 
 | Variable                  | Default in `compose.yml` | What                                    |
 | ------------------------- | ------------------------ | --------------------------------------- |
@@ -57,18 +58,23 @@ A session writes `results/<date>-<sha>/`:
 - `summary.md`: per workload and driver, the median and min–max of each headline metric; a
   spread over 10% of the median is marked ⚠.
 
-| Field                                        | Metric (see METHODOLOGY.md)                                      |
-| -------------------------------------------- | ---------------------------------------------------------------- |
-| `valkey.cpuMsPer1k`                          | Valkey CPU ms / 1k items                                         |
-| `valkey.commandsPerItem`, `valkey.calls`     | every `cmdstat_*` call, including the ones a Lua script makes    |
-| `valkey.scriptsPerItem`                      | `EVAL`/`EVALSHA`/`FCALL` calls: round trips for a script library |
-| `valkey.netBytesPerItem`                     | network bytes / item                                             |
-| `client.cpuMsPer1k`                          | Σ `process.cpuUsage()` of the worker processes                   |
-| `throughput`, `seconds`                      | items / (last handler end − first handler start)                 |
-| `latencyMs` (`p50` … `max`, `hdr`)           | handler start − due time; `hdr` is the HdrHistogram, base64      |
-| `orderViolations`                            | ordered workloads                                                |
-| `rate` (`min`/`avg`/`max`, `maxIn1s`)        | rate-limited workloads                                           |
-| `valkey.commandsPerSecond`, `cpuMsPerSecond` | per wall-clock second, for `idle`                                |
+| Field                                        | Metric (see METHODOLOGY.md)                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `valkey.cpuMsPer1k`                          | Valkey CPU ms / 1k items                                                                    |
+| `valkey.commandsPerItem`, `valkey.calls`     | every `cmdstat_*` call, including the ones a Lua script makes                               |
+| `valkey.scriptsPerItem`                      | `EVAL`/`EVALSHA`/`FCALL` calls: round trips for a script library                            |
+| `valkey.netBytesPerItem`                     | network bytes / item                                                                        |
+| `client.cpuMsPer1k`                          | Σ `process.cpuUsage()` of the worker processes                                              |
+| `throughput`, `seconds`                      | items / (last handler end − first handler start)                                            |
+| `latencyMs` (`p50` … `max`, `hdr`)           | handler start − due time; `hdr` is the HdrHistogram, base64                                 |
+| `orderViolations`                            | ordered workloads                                                                           |
+| `earlyStarts` (`count`, `maxMs`)             | items started over 1 ms before their due time; left out of `latencyMs`, and CI fails on any |
+| `rate` (`min`/`avg`/`max`, `maxIn1s`)        | rate-limited workloads                                                                      |
+| `valkey.commandsPerSecond`, `cpuMsPerSecond` | per wall-clock second, for `idle`                                                           |
+| `adds` (`perSecond`, `valkeyCpuMsPer1k`…)    | runs without workers: adds/s, Valkey CPU / 1k adds, `slowest` command (`SLOWLOG`)           |
+| `memory` (`bytesPerItem`, `peak`)            | Δ `used_memory` / items with no workers, and `used_memory_peak`                             |
+| `tenants` (`small`, `big`)                   | `noisy-neighbor`: latency of the small tenants and of the big one, apart                    |
+| `schedule` (`ratePerSecond`, `maxLagMs`…)    | open-loop feeds: the rate, its baseline, and the producer's own lag                         |
 
 A workload a driver lacks a feature for is written as `{ "supported": false, "missing": [...],
 "docs": {...} }`, never measured through a workaround.
@@ -93,6 +99,14 @@ run:
 Without a backlog, the first snapshot comes after the workers start, so `idle` measures waiting,
 not connecting.
 
+A workload's `feed` says how items arrive: `backlog` (all before the workers start; `batch` adds
+through the library's batch API), `live` (a batch every tick), `open` (an open loop at a fixed rate,
+or at a `share` of the driver's own throughput on another workload, then the rest drains) and
+`noisy` (a big tenant's backlog kept full while small tenants add on an open loop). A workload with
+`workers.processes: 0` runs the producer alone and measures adds and memory instead of handling. A
+file with `variants` becomes one workload per variant (`produce-single`, `produce-batch-100`…);
+`--workloads produce` selects them all.
+
 ## Layout
 
 | Path                        | What                                                              |
@@ -105,6 +119,7 @@ not connecting.
 | `workloads/<key>.json`      | one scenario each; `requires` lists the features it needs         |
 | `run.ts`                    | the command line: a session → `results/`                          |
 | `lib/session.ts`            | the orchestrator: rounds, fresh state, warm-up, metrics per run   |
+| `lib/feed.ts`               | the open-loop producer (`steady-latency`, `noisy-neighbor`)       |
 | `lib/worker.ts`, `procs.ts` | the forked worker process and the orchestrator's handle on it     |
 | `lib/metrics.ts`            | INFO deltas, HdrHistogram latency, order, rate                    |
 | `lib/env.ts`, `pinning.ts`  | `env.json` and `taskset` pinning                                  |
@@ -119,4 +134,6 @@ not connecting.
    every library runs the same handler and is timed the same way.
 3. Declare only the features the library documents in `supports`, with a link per feature in
    `docs`; commit its settings next to it, with the reason for each choice the docs leave open.
+   With `batchAdd`, `produce(items, { batch })` must add through the library's batch API, `batch`
+   items per call; without it, `produce` is only called without options.
 4. Register it in `drivers/index.ts`: its name in `DRIVER_NAMES` and a `case` in `loadDriver`.

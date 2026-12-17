@@ -18,6 +18,10 @@ const TOLERANCE: Record<string, number> = {
   "Valkey commands / item": 0.1,
   "scripts / item": 0.1,
   "latency p99 (ms)": 1,
+  "small tenants p99 (ms)": 1,
+  "adds/s": 0.15,
+  "Valkey CPU ms / 1k adds": 0.15,
+  "memory bytes / item": 0.05,
 };
 
 /** Latency gates only where it is the workload's point; a drain's latency is its backlog's age. */
@@ -101,6 +105,9 @@ for (const [workload, runs] of current) {
   for (const r of runs) {
     if (!r.complete) {
       failures.push(`${workload} round ${r.round}: ${r.items} of ${r.produced} items done`);
+    }
+    if ((r.earlyStarts?.count ?? 0) > 0) {
+      failures.push(`${workload} round ${r.round}: ${r.earlyStarts.count} items started early`);
     }
     if ((r.orderViolations ?? 0) > 0) {
       failures.push(`${workload} round ${r.round}: ${r.orderViolations} order violations`);

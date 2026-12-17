@@ -21,7 +21,7 @@ jobs:
   bench:
     if: github.repository == 'serafimqwe/fairqueue'
     runs-on: [self-hosted, linux, fairqueue-bench]
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read # to download the previous run's results

@@ -1,0 +1,9 @@
+{
+  "key": "memory",
+  "title": "Backlog of 100-byte items in 1,000 groups, no workers (1M with --full)",
+  "requires": [],
+  "queue": { "ordered": false, "leaseMs": 30000 },
+  "workers": { "processes": 0, "concurrency": 1, "workMs": 0 },
+  "items": { "count": 100000, "fullCount": 1000000, "groups": 1000, "payloadBytes": 100 },
+  "feed": { "mode": "backlog" }
+}
