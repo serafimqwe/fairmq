@@ -10,7 +10,7 @@
 --- @arg burst
 
 -- Returns the `ack` result, then what `claim` returns.
--- One `TIME` for both halves: each `redis.call` costs more than the work it does here.
+-- One `TIME` for both halves: they run at the same instant, and each call costs CPU per item.
 local fine = fineNowMs()
 local acked = ack(ARG.id, ARG.token, ARG.ordered, ARG.outcome, math.floor(fine))
 local out = claim(
