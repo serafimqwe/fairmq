@@ -28,7 +28,9 @@ export async function reset(redis: Redis, name: string): Promise<void> {
 }
 
 export function sleep(ms: number): Promise<void> {
-  return sleep(ms);
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 /** Waits for the queue to drain: nothing awaiting, deferred or in flight. */
