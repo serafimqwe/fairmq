@@ -143,5 +143,7 @@ The integration is ready when all six steps hold and every item of the
   `payload`, example 5.
 - **Burst size**: `burst ≥ ceil(ratePerSecond × 0.01) + 1` ("Sizing the
   burst" in the README).
+- **Debugging a stuck item** without reading keys by hand: `queue.get(id)`
+  and `queue.list(state, { cursor, limit })`.
 - **What does not exist yet** (DLQ, `pause`, cluster, priority, cron):
   "What the queue covers" and "Status" in the README.
