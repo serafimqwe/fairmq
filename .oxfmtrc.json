@@ -9,6 +9,7 @@
     "pnpm-lock.yaml",
     "bench/results",
     "CHANGELOG.md",
+    ".release-please-manifest.json",
     "CODE_OF_CONDUCT.md"
   ]
 }
