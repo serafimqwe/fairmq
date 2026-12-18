@@ -336,17 +336,20 @@ const lastHour = await queue.history({ from: Date.now() - 3_600_000 });
 // [{ minute: 1797500000000, done: 812, dropped: 0, retried: 3, deferred: 0, reaped: 0, stale: 0 }, ...]
 ```
 
-`from` and `to` are epoch ms, both minutes included, clamped to the kept
-minutes; minutes are on Valkey's clock. A read is one script that walks every
+`from` and `to` are epoch ms, both minutes included, at most 7 days back and
+never past now; without `from`, the last `retentionMinutes` (7 days on a queue
+without the option). Minutes are on Valkey's clock. A read is one script that walks every
 minute of the range: all 7 days take ~18 ms of Valkey (about 2.6 ms per day), so poll
 a dashboard with a narrow range (the last hour) and read the whole week on
 demand. Each settle adds one write to the
 script that already bumps the counter, with no extra round trip (cost in
 [Performance](#per-minute-history-on-and-off)); each minute is one small hash
 that expires on its own when it leaves the retention, so old minutes go
-away even when the queue is idle. Every process that settles items must
-pass the same `history` option: a worker without it doesn't count in the
-buckets. With OpenTelemetry, skip it: your backend already keeps the history
+away even when the queue is idle. Every process that settles items (workers,
+and any process that calls `ack`, `fail` or `reap`) must pass the same
+`history` option: one without it doesn't count in the buckets. A process that
+only reads, such as a dashboard, needs no option: `history()` reads whatever
+buckets the writers left. With OpenTelemetry, skip it: your backend already keeps the history
 ([why](docs/metrics.md#per-minute-history-in-valkey)).
 
 Missing: apart from `groupsWaiting`, `groupStats` and the optional

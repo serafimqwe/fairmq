@@ -92,8 +92,9 @@ describe("history", () => {
       [4, 3, 2, 1, 0].map((back) => minuteOf(now) - back * 60_000),
     );
     expect(sum(all)).toEqual({ done: 0, dropped: 0, retried: 0, deferred: 0, reaped: 0, stale: 1 });
-    // Clamped to the kept minutes and to now, both ends included.
-    expect(await q.history({ from: 0, to: now + 3_600_000 })).toHaveLength(5);
+    // An explicit range clamps to 7 days back and to now, both ends included.
+    expect(await q.history({ from: 0, to: now + 3_600_000 })).toHaveLength(7 * 24 * 60);
+    expect(await q.history({ from: now - 4 * 60_000, to: now + 3_600_000 })).toEqual(all);
     expect(await q.history({ from: now - 60_000, to: now - 60_000 })).toEqual([
       expect.objectContaining({ minute: minuteOf(now - 60_000), stale: 0 }),
     ]);
@@ -109,7 +110,7 @@ describe("history", () => {
     expect(await redis.call("EXPIRETIME", keys[0] ?? "")).toBe((minute + 3) * 60);
   });
 
-  it("writes no key and refuses to read when off", async () => {
+  it("writes no key when off", async () => {
     const off = [
       queue({ name: "off1", history: undefined }),
       queue({ name: "off2", history: false }),
@@ -117,9 +118,18 @@ describe("history", () => {
     for (const q of off) {
       await settleOfEveryKind(q);
       expect(await q.reap()).toBe(0);
-      await expect(q.history()).rejects.toThrow(/history is off/);
     }
     expect(await redis.keys("*hist*")).toEqual([]);
+  });
+
+  it("reads the writers' buckets without the option, 7 days by default", async () => {
+    const writer = queue({ history: { retentionMinutes: 60 } });
+    expect(await writer.ack("ghost", "nope")).toBe(false);
+    const reader = queue({ history: undefined });
+    const buckets = await reader.history();
+    expect(buckets).toHaveLength(7 * 24 * 60);
+    expect(sum(buckets).stale).toBe(1);
+    expect(await writer.history()).toHaveLength(60);
   });
 
   it("rejects a bad retention and a bad range", async () => {

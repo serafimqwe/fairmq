@@ -25,7 +25,7 @@ export interface GroupedHistoryRange {
 }
 
 // A read walks every minute of the range in one script: all 7 days take ~18 ms of Valkey.
-const HISTORY_MAX_MINUTES = 7 * 24 * 60;
+export const HISTORY_MAX_MINUTES = 7 * 24 * 60;
 const MINUTE_MS = 60_000;
 const COUNTERS_PER_MINUTE = 6;
 

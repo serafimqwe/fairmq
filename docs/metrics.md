@@ -215,7 +215,8 @@ is the queue's total capacity.
 ## Per-minute history in Valkey
 
 The queue's `history` option keeps the counters per minute in Valkey, read
-by `queue.history({ from, to })`, for teams that chart the queue without a
+by `queue.history({ from, to })` from any process (a reader needs no
+option), for teams that chart the queue without a
 metrics stack. The adapter does not export it, on purpose:
 
 - `fairqueue.queue.items.settled` already carries the same counts; the

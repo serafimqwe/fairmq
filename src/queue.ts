@@ -15,7 +15,7 @@ import type {
 } from "./inspect.js";
 import { connectionTo, loadEverywhere } from "./cluster.js";
 import { GROUP_STATS_BUDGET, toGroupStats, toGroupsWaiting } from "./groups.js";
-import { historyMinutesOf, rangeArg, toHistory } from "./history.js";
+import { HISTORY_MAX_MINUTES, historyMinutesOf, rangeArg, toHistory } from "./history.js";
 import type {
   GroupedHistoryBucket,
   GroupedHistoryOptions,
@@ -451,17 +451,16 @@ export class GroupedQueue {
 
   /**
    * The per-minute buckets of the counters from `from` to `to` (epoch ms, both minutes included),
-   * oldest first, a minute without settles as zeros. Clamped to the kept minutes, so at most
-   * `retentionMinutes` buckets. Throws when the queue's options leave `history` off.
+   * oldest first, a minute without settles as zeros. Without `from`, the last `retentionMinutes`
+   * (7 days without the option); never more than 7 days back nor past now. A reader needs no
+   * `history` option: the processes that settle items write the buckets.
    */
   async history(range: GroupedHistoryRange = {}): Promise<Array<GroupedHistoryBucket>> {
-    if (this.historyMinutes === 0) {
-      throw new Error(`history is off for queue ${this.options.name}: set the history option`);
-    }
     const args = scriptArgv("history", {
       fromMs: rangeArg(range.from, "from"),
       toMs: rangeArg(range.to, "to"),
-      keep: this.historyMinutes,
+      span: this.historyMinutes || HISTORY_MAX_MINUTES,
+      maxSpan: HISTORY_MAX_MINUTES,
     });
     return toHistory(await this.redis.gqHistory(this.prefix, ...args));
   }
