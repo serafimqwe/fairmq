@@ -1,5 +1,7 @@
 /** Median and min–max of each headline metric over a session's rounds, for the console and CI. */
+import type { SessionEnv } from "./env.js";
 import { median, round } from "./metrics.js";
+import { COMPARED_SETTINGS, displayName } from "./servers.js";
 import type { RunResult, SupportedResult } from "./session.js";
 
 export interface Metric {
@@ -153,4 +155,106 @@ function driverRow(driver: string, runs: ReadonlyArray<RunResult>, metrics: Read
     extra.push(`${incomplete} incomplete`);
   }
   return `| ${driver} | ${cells.join(" | ")} | ${extra.join("; ")} |`;
+}
+
+/** One session of a multi-server run: its `env.json` (null when missing) and its runs. */
+export interface ServerSession {
+  server: string;
+  env: SessionEnv | null;
+  results: ReadonlyArray<RunResult>;
+}
+
+/** The servers side by side: per workload and driver, one row per metric and one column per server. */
+export function serversMarkdown(sessions: ReadonlyArray<ServerSession>): string {
+  const lines = [
+    "| Server | Version | Image | Calibration |",
+    "|---|---|---|---|",
+    ...sessions.map(({ server, env }) => {
+      if (!env) {
+        return `| ${server} | no env.json | | |`;
+      }
+      const c = env.calibration;
+      const cal =
+        c.status === "skipped"
+          ? "skipped"
+          : `${c.status}: SET ${Math.round(c.set)}, GET ${Math.round(c.get)} ops/s`;
+      return `| ${server} | ${displayName(env.server)} | \`${env.server.image}\` | ${cal} |`;
+    }),
+    "",
+    ...settingsCheck(sessions),
+  ];
+  const workloads = new Map<string, string>();
+  const drivers = new Set<string>();
+  for (const r of sessions.flatMap((s) => s.results)) {
+    workloads.set(r.workload, r.title);
+    drivers.add(r.driver);
+  }
+  const head = sessions.map((s) => s.server);
+  for (const [workload, title] of workloads) {
+    lines.push(
+      `\n### ${workload}: ${title}\n`,
+      `| Driver | Metric | ${head.join(" | ")} |`,
+      `|---|---|${head.map(() => "---:").join("|")}|`,
+    );
+    for (const driver of drivers) {
+      const runs = sessions.map((s) =>
+        s.results.filter((r) => r.workload === workload && r.driver === driver),
+      );
+      if (runs.every((r) => r.length === 0)) {
+        continue;
+      }
+      const ok = runs.map((r) => r.filter((x): x is SupportedResult => x.supported));
+      if (ok.every((r) => r.length === 0)) {
+        lines.push(`| ${driver} | — | ${head.map(() => "not supported").join(" | ")} |`);
+        continue;
+      }
+      const cell = (i: number, value: (runs: Array<SupportedResult>) => string) =>
+        runs[i].length === 0 ? "—" : ok[i].length === 0 ? "not supported" : value(ok[i]);
+      for (const m of HEADLINE) {
+        if (!ok.some((r) => r.some((x) => typeof m.read(x) === "number"))) {
+          continue;
+        }
+        const cells = head.map((_, i) =>
+          cell(i, (r) => {
+            const s = spreadOf(r, m);
+            return s ? formatSpread(s) : "—";
+          }),
+        );
+        lines.push(`| ${driver} | ${m.name} | ${cells.join(" | ")} |`);
+      }
+      lines.push(
+        `| ${driver} | correctness | ${head.map((_, i) => cell(i, failures)).join(" | ")} |`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+function failures(runs: ReadonlyArray<SupportedResult>): string {
+  const count = (pick: (r: SupportedResult) => number) => runs.reduce((n, r) => n + pick(r), 0);
+  const parts = [
+    [count((r) => (r.complete ? 0 : 1)), "incomplete"],
+    [count((r) => r.orderViolations ?? 0), "out of order"],
+    [count((r) => r.earlyStarts?.count ?? 0), "early"],
+  ] as const;
+  const found = parts.flatMap(([n, what]) => (n > 0 ? [`${n} ${what}`] : []));
+  return found.length > 0 ? `${found.join(", ")} ❌` : "ok";
+}
+
+/** Fairness rule 1 across servers: the settings must match, or the table says which differ. */
+function settingsCheck(sessions: ReadonlyArray<ServerSession>): Array<string> {
+  const envs = sessions.flatMap((s) => (s.env ? [s.env.server] : []));
+  if (envs.length === 0) {
+    return [];
+  }
+  const differ = COMPARED_SETTINGS.filter((k) => new Set(envs.map((e) => e[k])).size > 1);
+  const listed = COMPARED_SETTINGS.map((k) => `${k} \`${envs[0][k]}\``).join(", ");
+  if (differ.length === 0) {
+    return [`Same settings on every server: ${listed}.`];
+  }
+  const rows = differ.map(
+    (k) =>
+      `- ${k}: ${sessions.map((s) => `${s.server} \`${s.env?.server[k] ?? "?"}\``).join(", ")}`,
+  );
+  return ["⚠ **The servers' settings differ**, so their numbers are not comparable:", "", ...rows];
 }

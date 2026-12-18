@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "bench": "tsx run.ts",
-    "compare": "tsx compare.ts"
+    "compare": "tsx compare.ts",
+    "servers": "tsx servers.ts"
   },
   "dependencies": {
     "@jacksonserafim/fairqueue": "workspace:*",

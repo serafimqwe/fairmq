@@ -18,14 +18,14 @@ This file is the **methodology**, first written in [#6](https://github.com/seraf
 ## Prior art we copy
 
 - **[OpenMessaging Benchmark](https://github.com/openmessaging/benchmark)** (Linux Foundation; compares Kafka, Pulsar, RabbitMQ…): each system is a **driver** behind one interface, each scenario is a **workload file**, every driver runs every workload, and results are saved with the configuration that produced them. We copy the design, not the tool (it is Java).
-- **`valkey-benchmark`**: measures the raw speed of the server on the machine, before every session, so a change in the machine is visible.
+- **`valkey-benchmark`** (`redis-benchmark` on Redis, same arguments): measures the raw speed of the server on the machine, before every session, so a change in the machine is visible.
 - **HdrHistogram** ([`hdr-histogram-js`](https://github.com/HdrHistogram/HdrHistogramJS)): latency percentiles without losing the tail.
 - **Coordinated omission** (Gil Tene): latency is measured from when an item **should** have started (its due time), never from when the producer happened to add it. `bench/` already stores the due time in the payload (`d`); every driver must keep that.
 - **Interleaved rounds** (A B C, B C A, C A B…), not A A A B B B: heat and background drift hit every library alike. `bench/` already alternates rounds.
 
 ## Fairness rules
 
-1. **Same server for everyone:** one Valkey image pinned by digest, `--maxmemory-policy noeviction --save "" --appendonly no`, a fixed `maxmemory`, and a fresh state before every run (`FLUSHALL`, `SCRIPT FLUSH`, `CONFIG RESETSTAT`).
+1. **Same server for everyone:** within a session, one server image pinned by digest, `--maxmemory-policy noeviction --save "" --appendonly no`, a fixed `maxmemory`, every other setting at its default, and a fresh state before every run (`FLUSHALL SYNC`, `SCRIPT FLUSH`, `CONFIG RESETSTAT`). Sessions on different servers use the same flags (see [Servers](#servers)).
 2. **Same client side:** the same Node image, the same number of worker processes and total concurrency, the same payload size, and the same handler (`workMs` of sleep).
 3. **Separate cores per role:** Valkey, workers and the producer/orchestrator each get their own `cpuset`, so a heavy client can't steal Valkey's CPU.
 4. **Each library as its own docs recommend.** Where docs leave a choice, pick what matches fairqueue's semantics and write down why (e.g. BullMQ `removeOnComplete: true`, `removeOnFail: true`, because fairqueue deletes an item when it is done). Every library's configuration is committed next to its driver.
@@ -33,6 +33,15 @@ This file is the **methodology**, first written in [#6](https://github.com/seraf
 6. **Warm-up:** each run starts with a discarded warm-up (10% of the workload), so the JIT and the script cache are warm.
 7. **Repeat and show spread:** 5 interleaved rounds; report the median and the min–max. A result whose spread is over 10% of its median is flagged in the report, not hidden.
 8. **Maintainers review:** before the first public ranking, open a discussion or issue on each competitor's repo inviting review of its driver and configuration.
+
+## Servers
+
+fairqueue supports Redis 6.2+ and Valkey, and users run both, so a session can run on any of three servers: **Valkey 8** (`valkey8`, the default and the reference), **Redis 7.4** (`redis7`) and **Redis 8** (`redis8`). Each is a file in `bench/servers/` that pins the image by digest.
+
+- **Identical settings.** Every server starts with the same flags (`maxmemory` 4 GB, `noeviction`, no RDB, no AOF), with `hz` and `io-threads` left at their defaults (10 and 1 on all three). It runs its binary directly, not through the image's entrypoint, so Redis 8 loads none of its bundled modules: the three run the same core engine features. `env.json` records each setting, and the side-by-side summary flags any that differ.
+- **One server per session.** A session is one server; running the three is three sessions, in sequence, on the same machine (`servers.ts`), with a summary that puts them side by side per workload and driver. The metric names keep "Valkey" (e.g. "Valkey CPU ms / 1k items") and mean the server under test.
+- **Calibration per server.** The calibration baseline is keyed by machine and server: Redis and Valkey run the same `-benchmark` arguments at different speeds, so each server is checked only against its own baseline.
+- **No cross-server regressions.** `compare.ts` refuses to compare sessions on different servers; a difference there measures the server, not the code. Comparing servers is what the side-by-side summary is for.
 
 ## Metrics
 
@@ -89,16 +98,18 @@ bench/                      # a pnpm workspace package, so competitor libraries 
   METHODOLOGY.md            # this file
   ENVIRONMENT.md            # the reference machine
   compose.yml               # roles pinned to cpusets
+  servers/<name>.env        # each server: image pinned by digest, binaries
   drivers/<library>/        # driver + committed configuration
   workloads/<key>.json
   run.ts                    # calibrate → for each workload, interleaved rounds → raw results
+  servers.ts                # one session per server → side-by-side summary
   report.ts                 # raw results → report.md
   results/<date>-<sha>/     # env.json, raw JSON per run, report.md
 ```
 
 ## Reporting
 
-- `report.md` per session: the environment first (CPU, cores per role, kernel, governor, Docker, Valkey, Node, every library's version, git SHA, calibration result), then one table per workload: library, median, min–max, supported.
+- `report.md` per session: the environment first (CPU, cores per role, kernel, governor, Docker, the server and its version, Node, every library's version, git SHA, calibration result), then one table per workload: library, median, min–max, supported.
 - Every workload is published, including the ones fairqueue loses. Each claim in the README links the raw results it comes from.
 - `not supported` cells link the library's docs.
 

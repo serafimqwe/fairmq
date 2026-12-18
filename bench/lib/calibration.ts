@@ -1,12 +1,14 @@
 /**
- * Calibration: `valkey-benchmark` measures the raw speed of the Valkey server on this machine before
- * a session, and the result is checked against `calibration-baseline.json`, so a slower machine
- * stops the session instead of passing for a code regression.
+ * Calibration: the server's own benchmark tool (`valkey-benchmark`, `redis-benchmark`) measures its
+ * raw speed on this machine before a session, and the result is checked against
+ * `calibration-baseline.json` for this machine and server, so a slower machine stops the session
+ * instead of passing for a code regression.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { median, round } from "./metrics.js";
+import { DEFAULT_SERVER } from "./servers.js";
 
 /** The same flags every session: 1M requests, pipeline 16, 50 clients, 3-byte values, 100k keys. */
 export const CALIBRATION_ARGS: ReadonlyArray<string> = [
@@ -48,17 +50,27 @@ export const BASELINE_FILE = new URL("../calibration-baseline.json", import.meta
 
 export interface BaselineEntry extends OpsPerSecond {
   recordedAt: string;
-  valkey: string | null;
+  /** The server's version when the baseline was recorded. */
+  version: string | null;
 }
 
-export type Baselines = Record<string, BaselineEntry>;
+/** Machine, then server (`servers/<name>.env`): a Redis baseline is never checked against Valkey's. */
+export type Baselines = Record<string, Record<string, BaselineEntry>>;
+
+/** Which server and tool to calibrate with: a `ServerSpec`'s name and benchmark binary. */
+export interface CalibrationServer {
+  name: string;
+  benchmark: string;
+}
 
 export type Calibration =
   | { status: "skipped" }
   | (OpsPerSecond & {
-      /** `calibrated`: within tolerance; `uncalibrated`: off, but `--force`d; `no-baseline`: none for this machine. */
+      /** `calibrated`: within tolerance; `uncalibrated`: off, but `--force`d; `no-baseline`: none for this machine and server. */
       status: "calibrated" | "uncalibrated" | "no-baseline";
       machine: string;
+      /** The `servers/<name>.env` the session ran on. */
+      server: string;
       /** `docker exec <container>` or `file <path>`. */
       source: string;
       command: string;
@@ -98,7 +110,7 @@ export function summarizeRuns(parsed: Map<string, Array<number>>): {
   const runCount = Math.min(...counts);
   if (runCount === 0) {
     const missing = CALIBRATION_COMMANDS.filter((c) => !parsed.get(c)?.length);
-    throw new Error(`valkey-benchmark printed no result for ${missing.join(", ")}`);
+    throw new Error(`the benchmark printed no result for ${missing.join(", ")}`);
   }
   const runs = Array.from({ length: runCount }, (_, i) => opsFrom((c) => parsed.get(c)![i]));
   return { median: opsFrom((c) => median(runs.map((r) => r[c]))!), runs };
@@ -121,21 +133,47 @@ export function deviationFrom(
   return { deviation: opsFrom(exact, 4), off };
 }
 
+interface LegacyEntry extends OpsPerSecond {
+  recordedAt: string;
+  valkey: string | null;
+}
+
+/** Reads the file; a machine's entry from before servers were selectable is read as Valkey 8's. */
 export function readBaselines(file = BASELINE_FILE): Baselines {
+  let raw: Record<string, LegacyEntry | Record<string, BaselineEntry>>;
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as Baselines;
+    raw = JSON.parse(readFileSync(file, "utf8")) as typeof raw;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return {};
     }
     throw error;
   }
+  return Object.fromEntries(
+    Object.entries(raw).map(([machine, value]) => {
+      if (typeof value.set !== "number") {
+        return [machine, value as Record<string, BaselineEntry>];
+      }
+      const { valkey, ...ops } = value as LegacyEntry;
+      return [machine, { [DEFAULT_SERVER]: { ...ops, version: valkey } }];
+    }),
+  );
 }
 
-export function writeBaseline(machine: string, entry: BaselineEntry, file = BASELINE_FILE): void {
-  const all = { ...readBaselines(file), [machine]: entry };
-  const sorted = Object.fromEntries(Object.entries(all).sort(([a], [b]) => a.localeCompare(b)));
-  writeFileSync(file, `${JSON.stringify(sorted, null, 2)}\n`);
+/** Writes one machine and server's baseline, keeping the others (and migrating legacy entries). */
+export function writeBaseline(
+  machine: string,
+  server: string,
+  entry: BaselineEntry,
+  file = BASELINE_FILE,
+): void {
+  const all = readBaselines(file);
+  all[machine] = sortKeys({ ...all[machine], [server]: entry });
+  writeFileSync(file, `${JSON.stringify(sortKeys(all), null, 2)}\n`);
+}
+
+function sortKeys<T>(o: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
 }
 
 function docker(args: Array<string>): string {
@@ -162,10 +200,10 @@ export function findContainer(url: string): string | null {
   }
 }
 
-/** Where the benchmark output comes from: inside the Valkey container, or a file the compose `calibrate` service wrote. */
+/** Where the benchmark output comes from: inside the server's container, or a file the compose `calibrate` service wrote. */
 export type CalibrationSource = { container: string } | { file: string };
 
-function benchmarkOutput(source: CalibrationSource, now: number): string {
+function benchmarkOutput(source: CalibrationSource, benchmark: string, now: number): string {
   if ("file" in source) {
     const age = now - statSync(source.file).mtimeMs;
     if (age > MAX_FILE_AGE_MS) {
@@ -175,29 +213,32 @@ function benchmarkOutput(source: CalibrationSource, now: number): string {
     }
     return readFileSync(source.file, "utf8");
   }
-  // `docker exec` runs inside the container's cgroup, so on Valkey's own cpuset.
+  // `docker exec` runs inside the container's cgroup, so on the server's own cpuset.
   return Array.from({ length: CALIBRATION_RUNS }, () =>
-    docker(["exec", source.container, "valkey-benchmark", ...CALIBRATION_ARGS]),
+    docker(["exec", source.container, benchmark, ...CALIBRATION_ARGS]),
   ).join("\n");
 }
 
 export function calibrate(opts: {
   source: CalibrationSource;
   machine: string;
+  server: CalibrationServer;
   baselines: Baselines;
   now?: number;
 }): Extract<Calibration, { machine: string }> {
-  const parsed = parseBenchmark(benchmarkOutput(opts.source, opts.now ?? Date.now()));
+  const { benchmark } = opts.server;
+  const parsed = parseBenchmark(benchmarkOutput(opts.source, benchmark, opts.now ?? Date.now()));
   const { median: ops, runs } = summarizeRuns(parsed);
-  const baseline = opts.baselines[opts.machine] ?? null;
+  const baseline = opts.baselines[opts.machine]?.[opts.server.name] ?? null;
   const check = baseline ? deviationFrom(ops, baseline) : null;
   return {
     status: check === null ? "no-baseline" : check.off.length > 0 ? "uncalibrated" : "calibrated",
     machine: opts.machine,
+    server: opts.server.name,
     ...ops,
     source:
       "file" in opts.source ? `file ${opts.source.file}` : `docker exec ${opts.source.container}`,
-    command: `valkey-benchmark ${CALIBRATION_ARGS.join(" ")}`,
+    command: `${benchmark} ${CALIBRATION_ARGS.join(" ")}`,
     runs,
     baseline,
     deviation: check?.deviation ?? null,
@@ -215,8 +256,8 @@ export function offBaselineMessage(c: Extract<Calibration, { machine: string }>)
       `${cmd.toUpperCase()} ${Math.round(c[cmd])} ops/s vs ${Math.round(c.baseline?.[cmd] ?? 0)} (${percent(c.deviation?.[cmd] ?? 0)})`,
   );
   return [
-    `Calibration: machine "${c.machine}" is more than ${CALIBRATION_TOLERANCE * 100}% off its baseline: ${parts.join(", ")}.`,
-    "Find what changed (CPU governor, a noisy neighbour, Valkey's cpuset) and rerun;",
+    `Calibration: machine "${c.machine}" on ${c.server} is more than ${CALIBRATION_TOLERANCE * 100}% off its baseline: ${parts.join(", ")}.`,
+    "Find what changed (CPU governor, a noisy neighbour, the server's cpuset) and rerun;",
     "--force runs anyway and marks the session uncalibrated; --update-baseline records these numbers.",
   ].join("\n");
 }
@@ -229,7 +270,7 @@ export function calibrationMarkdown(c: Calibration | null): string {
   const head = {
     calibrated: `within ${CALIBRATION_TOLERANCE * 100}% of the baseline`,
     uncalibrated: `**uncalibrated**: more than ${CALIBRATION_TOLERANCE * 100}% off the baseline, run with \`--force\``,
-    "no-baseline": "no baseline for this machine yet (`--update-baseline` records one)",
+    "no-baseline": "no baseline for this machine and server yet (`--update-baseline` records one)",
   }[c.status];
   const rows = CALIBRATION_COMMANDS.map((cmd) => {
     const base = c.baseline ? String(Math.round(c.baseline[cmd])) : "—";
@@ -239,7 +280,7 @@ export function calibrationMarkdown(c: Calibration | null): string {
   });
   return [
     "\n## Calibration\n",
-    `Machine \`${c.machine}\`: ${head}.\n`,
+    `Machine \`${c.machine}\`, server \`${c.server}\`: ${head}.\n`,
     "| Command | ops/s (median) | runs | baseline | change |",
     "|---|---:|---|---:|---:|",
     ...rows,

@@ -50,6 +50,7 @@
     "prepack": "pnpm build",
     "example": "tsx",
     "bench": "pnpm --filter fairqueue-bench bench",
+    "bench:servers": "pnpm --filter fairqueue-bench servers",
     "lua": "tsx tools/build-lua.ts",
     "lua:check": "tsx tools/build-lua.ts --check",
     "docs:dev": "pnpm --filter fairqueue-docs dev",

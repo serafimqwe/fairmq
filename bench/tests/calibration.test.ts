@@ -16,7 +16,7 @@ import {
   summarizeRuns,
   writeBaseline,
 } from "../lib/calibration.js";
-import type { BaselineEntry, Calibration } from "../lib/calibration.js";
+import type { BaselineEntry, Baselines, Calibration } from "../lib/calibration.js";
 
 // What `valkey-benchmark -q` prints: `rps=` progress ended by `\r`, then one result line per test.
 function benchmarkRun(set: number, get: number): string {
@@ -33,8 +33,10 @@ const BASELINE: BaselineEntry = {
   set: 2_000_000,
   get: 2_500_000,
   recordedAt: "2026-12-01T00:00:00.000Z",
-  valkey: "8.1.1",
+  version: "8.1.1",
 };
+
+const VALKEY = { name: "valkey8", benchmark: "valkey-benchmark" };
 
 function tempDir(): string {
   return mkdtempSync(path.join(os.tmpdir(), "fq-calibration-"));
@@ -44,6 +46,7 @@ function measured(set: number, get: number): Extract<Calibration, { machine: str
   return {
     status: "calibrated",
     machine: "m",
+    server: "valkey8",
     set,
     get,
     source: "test",
@@ -98,24 +101,31 @@ describe("bench calibration", () => {
   it("calibrates from a fresh file against the machine's baseline", () => {
     const file = path.join(tempDir(), "valkey-benchmark.txt");
     writeFileSync(file, benchmarkRun(1_000_000, 1_300_000).repeat(CALIBRATION_RUNS));
-    const slow = calibrate({ source: { file }, machine: "ref", baselines: { ref: BASELINE } });
+    const baselines = { ref: { valkey8: BASELINE } };
+    const slow = calibrate({ source: { file }, machine: "ref", server: VALKEY, baselines });
     expect(slow).toMatchObject({ status: "uncalibrated", set: 1_000_000, get: 1_300_000 });
     expect(slow.deviation).toEqual({ set: -0.5, get: -0.48 });
     expect(offBaselineMessage(slow)).toContain(
-      'machine "ref" is more than 10% off its baseline: SET 1000000 ops/s vs 2000000 (-50.0%), GET 1300000 ops/s vs 2500000 (-48.0%)',
+      'machine "ref" on valkey8 is more than 10% off its baseline: SET 1000000 ops/s vs 2000000 (-50.0%), GET 1300000 ops/s vs 2500000 (-48.0%)',
     );
 
     writeFileSync(file, benchmarkRun(2_050_000, 2_450_000));
+    expect(calibrate({ source: { file }, machine: "ref", server: VALKEY, baselines }).status).toBe(
+      "calibrated",
+    );
+    const noBaseline = { status: "no-baseline", baseline: null, deviation: null };
     expect(
-      calibrate({ source: { file }, machine: "ref", baselines: { ref: BASELINE } }).status,
-    ).toBe("calibrated");
-    expect(
-      calibrate({ source: { file }, machine: "other", baselines: { ref: BASELINE } }),
-    ).toMatchObject({
-      status: "no-baseline",
-      baseline: null,
-      deviation: null,
-    });
+      calibrate({ source: { file }, machine: "other", server: VALKEY, baselines }),
+    ).toMatchObject(noBaseline);
+    // A Redis session on the same machine never reads Valkey's baseline.
+    const redis = { name: "redis7", benchmark: "redis-benchmark" };
+    expect(calibrate({ source: { file }, machine: "ref", server: redis, baselines })).toMatchObject(
+      {
+        ...noBaseline,
+        server: "redis7",
+        command: expect.stringMatching(/^redis-benchmark -h/),
+      },
+    );
   });
 
   it("refuses a file from an earlier session", () => {
@@ -123,20 +133,38 @@ describe("bench calibration", () => {
     writeFileSync(file, benchmarkRun(1, 1));
     const hourAgo = new Date(Date.now() - 3_600_000);
     utimesSync(file, hourAgo, hourAgo);
-    expect(() => calibrate({ source: { file }, machine: "m", baselines: {} })).toThrow(
-      "60 min old",
-    );
+    expect(() =>
+      calibrate({ source: { file }, machine: "m", server: VALKEY, baselines: {} }),
+    ).toThrow("60 min old");
   });
 
-  it("writes one baseline per machine, keeping the others", () => {
+  it("writes one baseline per machine and server, keeping the others", () => {
     const file = path.join(tempDir(), "calibration-baseline.json");
     expect(readBaselines(file)).toEqual({});
-    writeBaseline("vm", BASELINE, file);
-    writeBaseline("laptop", { ...BASELINE, set: 1 }, file);
-    writeBaseline("vm", { ...BASELINE, get: 2 }, file);
-    expect(Object.keys(JSON.parse(readFileSync(file, "utf8")))).toEqual(["laptop", "vm"]);
-    expect(readBaselines(file).vm.get).toBe(2);
-    expect(readBaselines(file).laptop.set).toBe(1);
+    writeBaseline("vm", "valkey8", BASELINE, file);
+    writeBaseline("laptop", "valkey8", { ...BASELINE, set: 1 }, file);
+    writeBaseline("vm", "redis7", { ...BASELINE, set: 3 }, file);
+    writeBaseline("vm", "valkey8", { ...BASELINE, get: 2 }, file);
+    const written = JSON.parse(readFileSync(file, "utf8")) as Baselines;
+    expect(Object.keys(written)).toEqual(["laptop", "vm"]);
+    expect(Object.keys(written.vm)).toEqual(["redis7", "valkey8"]);
+    expect(readBaselines(file).vm.valkey8.get).toBe(2);
+    expect(readBaselines(file).vm.redis7.set).toBe(3);
+    expect(readBaselines(file).laptop.valkey8.set).toBe(1);
+  });
+
+  it("reads a baseline from before servers were selectable as Valkey 8's, and migrates it", () => {
+    const file = path.join(tempDir(), "calibration-baseline.json");
+    const legacy = { set: 10, get: 20, recordedAt: "2026-12-01T00:00:00.000Z", valkey: "8.1.13" };
+    writeFileSync(file, JSON.stringify({ "homelab-vm": legacy, laptop: legacy }));
+    const { valkey, ...ops } = legacy;
+    const migrated = { valkey8: { ...ops, version: valkey } };
+    expect(readBaselines(file)).toEqual({ "homelab-vm": migrated, laptop: migrated });
+    writeBaseline("laptop", "redis8", BASELINE, file);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      "homelab-vm": migrated,
+      laptop: { ...migrated, redis8: BASELINE },
+    });
   });
 
   it("names the machine by BENCH_MACHINE, else the hostname", () => {
@@ -182,9 +210,11 @@ describe("bench calibration", () => {
     expect(calibrationMarkdown({ status: "skipped" })).toContain("Skipped");
   });
 
-  it("runs the same valkey-benchmark command in compose.yml as in run.ts", () => {
+  it("runs the same benchmark command in compose.yml as in run.ts", () => {
     const compose = readFileSync(new URL("../compose.yml", import.meta.url), "utf8");
-    const command = compose.match(/for run in ([\d ]+); do\s+valkey-benchmark ([^|]+?) \|\|/);
+    const command = compose.match(
+      /for run in ([\d ]+); do\s+\$\{BENCH_SERVER_BENCHMARK:-valkey-benchmark\} ([^|]+?) \|\|/,
+    );
     expect(command?.[2].split(/\s+/)).toEqual(CALIBRATION_ARGS);
     expect(command?.[1].trim().split(" ")).toHaveLength(CALIBRATION_RUNS);
   });
