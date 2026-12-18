@@ -332,7 +332,7 @@ The hooks alone still trace each run, but without the nesting.
 | `messaging.system`           | `fairqueue`                                                    |
 | `messaging.operation.type`   | `process`                                                      |
 | `messaging.destination.name` | the queue's `name`                                             |
-| `messaging.message.id`       | the item's `id`                                                |
+| `messaging.message.id`       | the item's `id`, only with `messageId: true`                   |
 | `fairqueue.queue`            | the queue's `name`                                             |
 | `fairqueue.attempt`          | this run's attempt, from 1 (`item.attempts + 1`)               |
 | `fairqueue.group`            | `groupLabel(group)`, only when it returns a value              |
@@ -352,6 +352,14 @@ attempt, `GroupedDefer` included, links to the same producer span, and each
 attempt is its own span. A dropped item keeps it in the dead letter set, and
 `retryDropped` puts it back with it. `item.trace` gives the raw value to a
 handler that wants it.
+
+**Finding the trace of a stuck or dropped item.** `queue.get(id)`,
+`queue.list(state)` and `queue.listDropped()` return `trace` too, when the
+item has one: its trace id is the second field of the `traceparent`.
+
+**Personal data.** Like `fairqueue.group`, the item's id is left out by
+default: an id may carry a phone number or an email. `messageId: true`
+records it as `messaging.message.id`, so a run can be found by id.
 
 **Cost.** An item added without `trace` stores nothing extra. One with it
 stores a 55-byte field in its hash. Valkey does no other work for it.

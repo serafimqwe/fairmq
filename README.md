@@ -250,7 +250,8 @@ rolling deploy, workers still on a version without heartbeats are not listed
 or counted until they are replaced.
 
 To look at single items, without reading keys by hand: `queue.get(id)` gives the
-item (payload, group, sub, attempts, `enqueuedAt`, `readyAt`) and its state,
+item (payload, group, sub, attempts, `enqueuedAt`, `readyAt`, and `trace` when
+`add` received one) and its state,
 decided by the server's clock: `awaiting`, `deferred`, or `inflight` with the
 lease end. `queue.list(state, { cursor, limit })` pages through one state in
 score order (ready at, or lease end), read-only and at most 1000 items per call.

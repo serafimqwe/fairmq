@@ -11,6 +11,8 @@ export interface TraceHooksOptions {
    * The same function as `workerMetrics`: the raw group is often a phone number or a tenant.
    */
   groupLabel?: (group: string) => string | undefined;
+  /** `true` records the item's `id` as `messaging.message.id`; off by default, as ids may carry personal data. */
+  messageId?: boolean;
   /**
    * `link` (default): each run starts its own trace, linked to the producer's span. `parent`: the
    * run joins the producer's trace as its child, so a retry hours later stretches that trace.
@@ -64,10 +66,12 @@ export function traceHooks(queue: GroupedQueue, opts: TraceHooksOptions): TraceH
       "messaging.system": "fairqueue",
       "messaging.operation.type": "process",
       "messaging.destination.name": queueName,
-      "messaging.message.id": item.id,
       "fairqueue.queue": queueName,
       "fairqueue.attempt": item.attempts + 1,
     };
+    if (opts.messageId === true) {
+      base["messaging.message.id"] = item.id;
+    }
     const label = groupLabel?.(item.group);
     if (label !== undefined) {
       base["fairqueue.group"] = label;

@@ -140,7 +140,13 @@ describe("withTrace", () => {
       q.add(withTrace({ id: "a", group: "g", sub: "s", payload: "a" })),
     );
     const { traceId, spanId } = producer.spanContext();
-    expect(await redis.hget(`${q.prefix}item:a`, "tr")).toBe(`00-${traceId}-${spanId}-01`);
+    const traceparent = `00-${traceId}-${spanId}-01`;
+    expect(await redis.hget(`${q.prefix}item:a`, "tr")).toBe(traceparent);
+    await q.add({ id: "plain", group: "g", sub: "p", payload: "" });
+    expect((await q.get("a"))?.trace).toBe(traceparent);
+    expect(await q.get("plain")).not.toHaveProperty("trace");
+    const listed = (await q.list("awaiting")).items;
+    expect(listed.map((item) => item.trace)).toEqual([traceparent, undefined]);
 
     const explicit = trace.setSpan(ROOT_CONTEXT, producer);
     expect(withTrace({ id: "b", group: "g", sub: "s", payload: "b" }, explicit).trace).toBe(
@@ -190,7 +196,6 @@ describe("traceHooks", () => {
       "messaging.system": "fairqueue",
       "messaging.operation.type": "process",
       "messaging.destination.name": "q",
-      "messaging.message.id": "a",
       "fairqueue.queue": "q",
       "fairqueue.attempt": 1,
       "fairqueue.outcome": "done",
@@ -261,7 +266,10 @@ describe("traceHooks", () => {
       { isTerminal: (err) => err instanceof TypeError },
     );
     await until(() => run.settled.length === 2);
-    expect(await redis.hget(`${q.prefix}dead:a`, "tr")).toMatch(/^00-/);
+    const [dropped] = (await q.listDropped()).items;
+    expect(dropped?.trace).toBe(
+      `00-${producer.spanContext().traceId}-${producer.spanContext().spanId}-01`,
+    );
     await q.retryDropped("a");
     await until(() => run.settled.length === 3);
 
@@ -292,7 +300,7 @@ describe("traceHooks", () => {
     const second = await produce(() =>
       q.addMany([withTrace({ id: "b", group: "h", sub: "b", payload: "b" })]),
     );
-    const run = work(q, async () => {});
+    const run = work(q, async () => {}, { messageId: true });
     await until(() => run.settled.length === 3);
     const byId = new Map(processSpans().map((s) => [s.attributes["messaging.message.id"], s]));
     expect(linkedTo(byId.get("a")!)).toEqual([first.spanContext().spanId]);
