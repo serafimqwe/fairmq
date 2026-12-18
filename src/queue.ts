@@ -16,6 +16,12 @@ import type {
 import { connectionTo, loadEverywhere } from "./cluster.js";
 import { GROUP_STATS_BUDGET, toGroupStats, toGroupsWaiting } from "./groups.js";
 import type { GroupStats, GroupWaiting } from "./groups.js";
+import { heartbeatArgs, toWorkerInfos, WORKERS_LIMIT } from "./liveness.js";
+import { toStats } from "./stats.js";
+import type { GroupedQueueStats } from "./stats.js";
+import type { GroupedHeartbeat, GroupedWorkerInfo } from "./liveness.js";
+
+export type { GroupedCounters, GroupedQueueStats } from "./stats.js";
 
 /**
  * A grouped queue: group › subgroup › item. `claim` serves the group waiting longest, only
@@ -85,35 +91,6 @@ export interface GroupRate {
   burst: number;
 }
 
-/** Counters that only grow, to export as metrics (rate = derivative). */
-export interface GroupedCounters {
-  done: number;
-  dropped: number;
-  /** Failures that went back with an attempt counted. */
-  retried: number;
-  /** Deferrals (`GroupedDefer` without `countAttempt`). */
-  deferred: number;
-  /** Expired leases returned by `reap`. */
-  reaped: number;
-  /** `ack`/`fail` with a stale token: the worker had lost the lease. */
-  stale: number;
-}
-
-export interface GroupedQueueStats {
-  awaiting: number;
-  deferred: number;
-  inflight: number;
-  oldestAwaitingMs: number;
-  groups: number;
-  counters: GroupedCounters;
-  /** Items in the dead letter set now (not a counter: retry, purge and the caps remove them). */
-  deadLetters: number;
-  /** Groups paused now by `pause`, with or without work. */
-  paused: number;
-  /** `pauseAll` is in effect: `claim` hands out nothing. */
-  pausedAll: boolean;
-}
-
 type ScriptList = Array<string | number>;
 
 /** The queue's scripts, as `defineGroupedCommands` registers them on a client. */
@@ -139,6 +116,8 @@ export interface GroupedCommands {
   gqPauseAll(prefix: string, ...args: Array<string>): Promise<number>;
   gqResumeAll(prefix: string): Promise<number>;
   gqGroupStats(prefix: string, ...args: Array<string>): Promise<Array<number>>;
+  gqWorkers(prefix: string, ...args: Array<string>): Promise<ScriptList>;
+  gqRemoveWorker(prefix: string, ...args: Array<string>): Promise<number>;
 }
 
 export interface GroupedRedis extends Redis, GroupedCommands {}
@@ -309,16 +288,36 @@ export class GroupedQueue {
     return moved === 1;
   }
 
-  /** Renews every lease at once; returns the ids whose lease was lost. */
-  async extend(leases: ReadonlyArray<GroupedLease>): Promise<Array<string>> {
-    if (leases.length === 0) {
+  /**
+   * Renews every lease at once; returns the ids whose lease was lost.
+   * @param beat @internal The worker's heartbeat, sent by `startGroupedWorker`.
+   */
+  async extend(
+    leases: ReadonlyArray<GroupedLease>,
+    beat?: GroupedHeartbeat,
+  ): Promise<Array<string>> {
+    if (leases.length === 0 && beat === undefined) {
       return [];
     }
     const pairs = leases.flatMap((l) => [l.id, l.token]);
-    return this.redis.gqExtend(
-      this.prefix,
-      ...scriptArgv("extend", { lease: this.options.leaseMs }, pairs),
-    );
+    const args = { lease: this.options.leaseMs, ...heartbeatArgs(beat) };
+    return this.redis.gqExtend(this.prefix, ...scriptArgv("extend", args, pairs));
+  }
+
+  /**
+   * The workers whose last heartbeat is within their staleness window (3 renewals, at least 3 s),
+   * oldest first, at most 1000 (no cursor). Trims the ones past it, so a killed worker leaves on
+   * its own. `startedAt` restarts if a worker was cut off for longer than the window.
+   */
+  async workers(): Promise<Array<GroupedWorkerInfo>> {
+    const args = scriptArgv("workers", { limit: WORKERS_LIMIT });
+    return toWorkerInfos(await this.redis.gqWorkers(this.prefix, ...args));
+  }
+
+  /** Unlists a worker at once, as `stop` does; `false` = it was not listed. */
+  async removeWorker(id: string): Promise<boolean> {
+    const args = scriptArgv("removeWorker", { worker: id });
+    return (await this.redis.gqRemoveWorker(this.prefix, ...args)) === 1;
   }
 
   /**
@@ -422,33 +421,7 @@ export class GroupedQueue {
   }
 
   async stats(): Promise<GroupedQueueStats> {
-    const [
-      awaiting = 0,
-      deferred = 0,
-      inflight = 0,
-      oldest = 0,
-      groups = 0,
-      done = 0,
-      dropped = 0,
-      retried = 0,
-      deferrals = 0,
-      reaped = 0,
-      stale = 0,
-      deadLetters = 0,
-      paused = 0,
-      pausedAll = 0,
-    ] = await this.redis.gqStats(this.prefix);
-    return {
-      awaiting,
-      deferred,
-      inflight,
-      oldestAwaitingMs: oldest,
-      groups,
-      counters: { done, dropped, retried, deferred: deferrals, reaped, stale },
-      deadLetters,
-      paused,
-      pausedAll: pausedAll === 1,
-    };
+    return toStats(await this.redis.gqStats(this.prefix));
   }
 
   /**

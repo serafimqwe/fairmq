@@ -1,7 +1,7 @@
 --- @include "common"
 
 -- Returns {awaiting, deferred, inflight, oldestMs, groups, done, dropped, retried, deferred, reaped,
--- stale, dead letters, paused groups, queue paused (1/0)}.
+-- stale, dead letters, paused groups, queue paused (1/0), live workers}.
 local now = nowMs()
 local awaiting = redis.call('ZCOUNT', P .. 'enq', '-inf', now)
 local deferred = redis.call('ZCOUNT', P .. 'enq', '(' .. now, '+inf')
@@ -19,4 +19,6 @@ out[#out + 1] = redis.call('ZCARD', P .. 'dead')
 -- Ended pauses linger in `paused` until the next pause or resume, so count by end time.
 out[#out + 1] = redis.call('ZCOUNT', P .. 'paused', '(' .. now, '+inf')
 out[#out + 1] = redis.call('EXISTS', P .. 'paused-all')
+-- A dead worker lingers in `workers` until a trim, so count by deadline.
+out[#out + 1] = redis.call('ZCOUNT', P .. 'workers', '(' .. now, '+inf')
 return out

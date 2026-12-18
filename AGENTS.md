@@ -130,8 +130,9 @@ Each step ends in a state you can check.
    ```
 
 6. **Observe.** Export `queue.stats()` every 10–30 s; alert on
-   `oldestAwaitingMs` and on the rate of `counters.dropped`; `deadLetters`
-   is how many dropped items wait in the dead letter set. With
+   `oldestAwaitingMs`, on the rate of `counters.dropped` and on `workers`
+   at 0 (no live worker); `deadLetters` is how many dropped items wait in
+   the dead letter set, and `queue.workers()` lists the live workers. With
    OpenTelemetry, use `@jacksonserafim/fairqueue/otel` (install
    `@opentelemetry/api`): `instrumentQueue(queue, { meter })` in exactly one
    process per queue, and `combineHooks(workerMetrics(queue, { meter,

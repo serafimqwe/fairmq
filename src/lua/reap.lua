@@ -1,4 +1,5 @@
 --- @include "ack"
+--- @include "liveness"
 --- @arg ordered
 --- @arg max
 --- @arg guardMs
@@ -25,6 +26,7 @@ for _, id in ipairs(expired) do
 end
 -- The age cap holds even when nothing is dropped: every reap interval trims a few.
 if dead.max > 0 then trimDead(dead.max, dead.maxAgeMs, now) end
+trimWorkers(now)
 -- A full sweep may have left more: release the lock so the next reap follows at once.
 if #expired >= max then redis.call('DEL', P .. 'reaping') end
 return #expired

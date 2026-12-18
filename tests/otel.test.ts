@@ -131,6 +131,7 @@ describe("instrumentQueue", () => {
       ["fairqueue.queue.groups.paused", "{group}"],
       ["fairqueue.queue.paused", ""],
       ["fairqueue.queue.dead_letters", "{item}"],
+      ["fairqueue.queue.workers", "{worker}"],
     ]) {
       expect(all.get(name)?.descriptor.unit).toBe(unit);
       expect(points(all, name)).toEqual([{ value: 0, attributes: { queue: "q" } }]);
@@ -146,6 +147,22 @@ describe("instrumentQueue", () => {
         attributes: { queue: "q", outcome },
       })),
     );
+  });
+
+  it("exports the live workers from stats()", async () => {
+    const q = queue();
+    const beat = { ttlMs: 60_000, host: "h", pid: 1, concurrency: 1, busy: 0 };
+    await q.extend([], { ...beat, workerId: "w1" });
+    await q.extend([], { ...beat, workerId: "w2" });
+    const { meter, collect } = metrics();
+    instrumentQueue(q, { meter });
+    expect(points(await collect(), "fairqueue.queue.workers")).toEqual([
+      { value: 2, attributes: { queue: "q" } },
+    ]);
+    await q.removeWorker("w1");
+    expect(points(await collect(), "fairqueue.queue.workers")).toEqual([
+      { value: 1, attributes: { queue: "q" } },
+    ]);
   });
 
   it("exports paused groups, pauseAll and dead letters from stats()", async () => {
@@ -297,8 +314,11 @@ describe("instrumentQueue", () => {
     await add(q, "b1", "b");
     await add(q, "c1", "c");
     await add(q, "d1", "d");
-    await q.pause("a", Date.now() + 30_000);
-    await q.pause("b", Date.now() + 60_000);
+    // Pause ends on Valkey's clock: the host's may run ahead of a Docker VM's.
+    const [seconds, micros] = await redis.time();
+    const now = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+    await q.pause("a", now + 30_000);
+    await q.pause("b", now + 60_000);
     await q.pause("c");
     expect((await q.groupsWaiting(10)).map((w) => [w.group, w.state, w.waitingMs < 0])).toEqual([
       ["d", "ready", false],

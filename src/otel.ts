@@ -99,6 +99,10 @@ export function instrumentQueue(
     description: "Dropped items kept in the dead letter set now.",
     unit: "{item}",
   });
+  const workers = meter.createObservableGauge("fairqueue.queue.workers", {
+    description: "Workers with a heartbeat within their staleness window.",
+    unit: "{worker}",
+  });
   const settled = meter.createObservableCounter("fairqueue.queue.items.settled", {
     description: "Items settled since the queue was created, by outcome.",
     unit: "{item}",
@@ -116,6 +120,7 @@ export function instrumentQueue(
     pausedGroups,
     pausedAll,
     deadLetters,
+    workers,
     settled,
     turnWait,
   ];
@@ -130,6 +135,7 @@ export function instrumentQueue(
     result.observe(pausedGroups, stats.paused, base);
     result.observe(pausedAll, stats.pausedAll ? 1 : 0, base);
     result.observe(deadLetters, stats.deadLetters, base);
+    result.observe(workers, stats.workers, base);
     for (const outcome of OUTCOMES) {
       result.observe(settled, stats.counters[outcome], { ...base, outcome });
     }

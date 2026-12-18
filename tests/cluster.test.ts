@@ -230,6 +230,17 @@ describe("the queue on a cluster", () => {
 });
 
 describe("a worker on a cluster", () => {
+  it("is listed by its heartbeat, in the queue's slot, until it stops", async () => {
+    const q = queue({ leaseMs: 3000 });
+    const w = worker(q, async () => {});
+    await until(async () => (await q.workers()).length === 1);
+    expect((await q.workers())[0]).toMatchObject({ id: w.id, concurrency: 10, busy: 0 });
+    expect((await q.stats()).workers).toBe(1);
+    await q.reap();
+    await w.stop();
+    expect(await q.workers()).toEqual([]);
+  });
+
   it("wakes on a new item and on a deferred one's due time", async () => {
     const q = queue();
     const handled = new Map<string, number>();
