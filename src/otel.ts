@@ -18,6 +18,12 @@ export interface InstrumentQueueOptions {
   meter: Meter;
   /** How many of the groups waiting longest get a `fairqueue.group.turn_wait` series (default 10, 0 = none). */
   groupsWaiting?: number;
+  /**
+   * Names a group of `fairqueue.group.turn_wait` as `group_label` instead of by its `rank`;
+   * `undefined` keeps the rank. `(group) => group` exports real names: one series per group that
+   * ever enters the top N. The same function fits `workerMetrics`.
+   */
+  groupLabel?: (group: string) => string | undefined;
   log?: OtelLogger;
 }
 
@@ -66,6 +72,7 @@ export function instrumentQueue(
   const { meter } = opts;
   const log = opts.log ?? diagLogger;
   const topN = Math.max(0, Math.floor(opts.groupsWaiting ?? 10));
+  const { groupLabel } = opts;
   const queueName = queue.options.name;
 
   const items = meter.createObservableGauge("fairqueue.queue.items", {
@@ -80,17 +87,37 @@ export function instrumentQueue(
     description: "How long the oldest ready item has waited: the queue's lag.",
     unit: "s",
   });
+  const pausedGroups = meter.createObservableGauge("fairqueue.queue.groups.paused", {
+    description: "Groups paused by pause(), with or without work.",
+    unit: "{group}",
+  });
+  const pausedAll = meter.createObservableGauge("fairqueue.queue.paused", {
+    description: "1 while pauseAll() is in effect, else 0.",
+  });
+  const deadLetters = meter.createObservableGauge("fairqueue.queue.dead_letters", {
+    description: "Dropped items kept in the dead letter set now.",
+    unit: "{item}",
+  });
   const settled = meter.createObservableCounter("fairqueue.queue.items.settled", {
     description: "Items settled since the queue was created, by outcome.",
     unit: "{item}",
   });
   const turnWait = meter.createObservableGauge("fairqueue.group.turn_wait", {
     description:
-      "The groups waiting longest for their turn: for a worker (ready) or for a token (rate-limited).",
+      "The groups waiting longest for their turn, by rank: for a worker (ready), a token (rate-limited) or a pause's end (paused).",
     unit: "s",
   });
 
-  const observables: Array<Observable> = [items, groups, oldestWait, settled, turnWait];
+  const observables: Array<Observable> = [
+    items,
+    groups,
+    oldestWait,
+    pausedGroups,
+    pausedAll,
+    deadLetters,
+    settled,
+    turnWait,
+  ];
 
   function observeStats(result: BatchObservableResult, stats: GroupedQueueStats): void {
     const base = { queue: queueName };
@@ -99,6 +126,9 @@ export function instrumentQueue(
     result.observe(items, stats.inflight, { ...base, state: "inflight" });
     result.observe(groups, stats.groups, base);
     result.observe(oldestWait, stats.oldestAwaitingMs / 1000, base);
+    result.observe(pausedGroups, stats.paused, base);
+    result.observe(pausedAll, stats.pausedAll ? 1 : 0, base);
+    result.observe(deadLetters, stats.deadLetters, base);
     for (const outcome of OUTCOMES) {
       result.observe(settled, stats.counters[outcome], { ...base, outcome });
     }
@@ -106,20 +136,32 @@ export function instrumentQueue(
 
   let lastTop = new Map<string, Attributes>();
 
-  // A cumulative SDK keeps exporting a series it stopped seeing, so a group that left the top N reports 0, not its last wait.
+  // A cumulative SDK keeps exporting a series it stopped seeing, so a rank or label that left the top N reports 0, not its last wait.
   function observeWaiting(result: BatchObservableResult, waiting: Array<GroupWaiting>): void {
-    const top = new Map<string, Attributes>();
-    for (const { group, waitingMs, state } of waiting) {
-      const attributes = { queue: queueName, group, state };
-      top.set(`${state}:${group}`, attributes);
-      result.observe(turnWait, waitingMs / 1000, attributes);
+    const top = new Map<string, { attributes: Attributes; seconds: number }>();
+    for (const [index, { group, waitingMs, state }] of waiting.entries()) {
+      // A pause with no end (-1) has no time to report; stats().paused counts it.
+      if (waitingMs < 0) {
+        continue;
+      }
+      const label = groupLabel?.(group);
+      const key = label === undefined ? `rank:${state}:${index + 1}` : `label:${state}:${label}`;
+      const attributes =
+        label === undefined
+          ? { queue: queueName, state, rank: index + 1 }
+          : { queue: queueName, state, group_label: label };
+      const seconds = Math.max(waitingMs / 1000, top.get(key)?.seconds ?? 0);
+      top.set(key, { attributes, seconds });
+    }
+    for (const { attributes, seconds } of top.values()) {
+      result.observe(turnWait, seconds, attributes);
     }
     for (const [key, attributes] of lastTop) {
       if (!top.has(key)) {
         result.observe(turnWait, 0, attributes);
       }
     }
-    lastTop = top;
+    lastTop = new Map([...top].map(([key, { attributes }]) => [key, attributes]));
   }
 
   // One read of each per collection, shared by every instrument; a failure is logged, never thrown into the SDK.

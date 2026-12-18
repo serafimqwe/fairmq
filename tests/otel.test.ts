@@ -127,6 +127,15 @@ describe("instrumentQueue", () => {
     expect(oldest?.value).toBeGreaterThanOrEqual(0);
     expect(oldest?.value).toBeLessThan(5);
 
+    for (const [name, unit] of [
+      ["fairqueue.queue.groups.paused", "{group}"],
+      ["fairqueue.queue.paused", ""],
+      ["fairqueue.queue.dead_letters", "{item}"],
+    ]) {
+      expect(all.get(name)?.descriptor.unit).toBe(unit);
+      expect(points(all, name)).toEqual([{ value: 0, attributes: { queue: "q" } }]);
+    }
+
     const settled = all.get("fairqueue.queue.items.settled");
     expect(settled?.descriptor.unit).toBe("{item}");
     expect(settled?.dataPointType).toBe(DataPointType.SUM);
@@ -139,7 +148,30 @@ describe("instrumentQueue", () => {
     );
   });
 
-  it("exports the groups waiting longest for their turn, top N only, with their state", async () => {
+  it("exports paused groups, pauseAll and dead letters from stats()", async () => {
+    const q = queue();
+    await add(q, "a1", "a");
+    await add(q, "b1", "b");
+    await q.pause("a");
+    const [b] = await q.claim(1);
+    expect(await q.ack(b.id, b.token, "dropped")).toBe(true);
+    await q.pauseAll();
+
+    const { meter, collect } = metrics();
+    instrumentQueue(q, { meter });
+    const all = await collect();
+    expect(points(all, "fairqueue.queue.groups.paused")).toEqual([
+      { value: 1, attributes: { queue: "q" } },
+    ]);
+    expect(points(all, "fairqueue.queue.paused")).toEqual([
+      { value: 1, attributes: { queue: "q" } },
+    ]);
+    expect(points(all, "fairqueue.queue.dead_letters")).toEqual([
+      { value: 1, attributes: { queue: "q" } },
+    ]);
+  });
+
+  it("exports the groups waiting longest for their turn by rank, top N only, with their state", async () => {
     const q = queue({ ratePerSecond: 10, burst: 1 });
     await add(q, "a1", "a");
     await add(q, "a2", "a");
@@ -156,14 +188,8 @@ describe("instrumentQueue", () => {
     const all = await collect();
     expect(all.get("fairqueue.group.turn_wait")?.descriptor.unit).toBe("s");
     const turns = points(all, "fairqueue.group.turn_wait");
-    expect(
-      turns
-        .map((p) => p.attributes)
-        .toSorted((x, y) => String(x.group).localeCompare(String(y.group))),
-    ).toEqual(
-      waiting
-        .map(({ group, state }) => ({ queue: "q", group, state }))
-        .toSorted((x, y) => x.group.localeCompare(y.group)),
+    expect(turns.map((p) => p.attributes)).toEqual(
+      waiting.map(({ state }, index) => ({ queue: "q", state, rank: index + 1 })),
     );
     for (const p of turns) {
       expect(p.value).toBeGreaterThanOrEqual(0);
@@ -228,25 +254,75 @@ describe("instrumentQueue", () => {
     );
   });
 
-  it("reports 0 for a group that left the top N, instead of its last wait", async () => {
+  it("names groups through groupLabel, the longest wait per label, and keeps the rank for the rest", async () => {
+    const q = queue();
+    await add(q, "a1", "vip-a");
+    await sleep(30);
+    await add(q, "b1", "vip-b");
+    await sleep(5);
+    await add(q, "c1", "c");
+    const { meter, collect } = metrics();
+    instrumentQueue(q, {
+      meter,
+      groupLabel: (group) => (group.startsWith("vip") ? "vip" : undefined),
+    });
+    const all = await collect();
+    const turns = points(all, "fairqueue.group.turn_wait");
+    expect(turns.map((p) => p.attributes)).toEqual([
+      { queue: "q", state: "ready", group_label: "vip" },
+      { queue: "q", state: "ready", rank: 3 },
+    ]);
+    const [vip, rest] = turns.map((p) => Number(p.value));
+    expect(vip).toBeGreaterThanOrEqual(0.025);
+    expect(vip).toBeGreaterThan(rest ?? 0);
+
+    const names = metrics();
+    instrumentQueue(q, { meter: names.meter, groupLabel: (group) => group });
+    expect(
+      points(await names.collect(), "fairqueue.group.turn_wait").map((p) => p.attributes),
+    ).toEqual(
+      ["vip-a", "vip-b", "c"].map((group) => ({ queue: "q", state: "ready", group_label: group })),
+    );
+  });
+
+  it("reports a timed pause's time to resume, and leaves out a pause with no end", async () => {
+    const q = queue();
+    await add(q, "a1", "a");
+    await add(q, "b1", "b");
+    await q.pause("a", Date.now() + 60_000);
+    await q.pause("b");
+    expect((await q.groupsWaiting(10)).map((w) => [w.group, w.state, w.waitingMs < 0])).toEqual([
+      ["a", "paused", false],
+      ["b", "paused", true],
+    ]);
+    const { meter, collect } = metrics();
+    instrumentQueue(q, { meter });
+    const turns = points(await collect(), "fairqueue.group.turn_wait");
+    expect(turns.map((p) => p.attributes)).toEqual([{ queue: "q", state: "paused", rank: 1 }]);
+    expect(turns[0]?.value).toBeGreaterThan(55);
+    expect(turns[0]?.value).toBeLessThanOrEqual(60);
+  });
+
+  it("reports 0 for a rank that left the top N, instead of its last wait", async () => {
     const q = queue();
     await add(q, "a1", "a");
     await sleep(5);
     await add(q, "b1", "b");
     const { meter, collect } = metrics();
-    instrumentQueue(q, { meter, groupsWaiting: 1 });
+    instrumentQueue(q, { meter, groupsWaiting: 2 });
     let all = await collect();
     expect(points(all, "fairqueue.group.turn_wait").map((p) => p.attributes)).toEqual([
-      { queue: "q", group: "a", state: "ready" },
+      { queue: "q", state: "ready", rank: 1 },
+      { queue: "q", state: "ready", rank: 2 },
     ]);
 
     await q.claim(1);
     all = await collect();
+    expect(valueAt(all, "fairqueue.group.turn_wait", { queue: "q", state: "ready", rank: 2 })).toBe(
+      0,
+    );
     expect(
-      valueAt(all, "fairqueue.group.turn_wait", { queue: "q", group: "a", state: "ready" }),
-    ).toBe(0);
-    expect(
-      valueAt(all, "fairqueue.group.turn_wait", { queue: "q", group: "b", state: "ready" }),
+      valueAt(all, "fairqueue.group.turn_wait", { queue: "q", state: "ready", rank: 1 }),
     ).toBeGreaterThanOrEqual(0);
   });
 
