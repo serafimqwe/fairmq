@@ -324,6 +324,31 @@ For traces, `withTrace(input)` stores the producer's `traceparent` in the item,
 and `traceHooks(queue, { tracer })` traces each handler run as a consumer
 span linked to it ([Traces](docs/metrics.md#traces)).
 
+**Charts without Prometheus:** `history: {}` on the queue (off by default)
+keeps the counters per minute in Valkey, for 7 days
+(`history: { retentionMinutes }` keeps fewer). `queue.history({ from, to })`
+returns one bucket per minute, oldest first, with a minute without settles
+as zeros:
+
+```ts
+const queue = new GroupedQueue(redis, { ...options, history: {} });
+const lastHour = await queue.history({ from: Date.now() - 3_600_000 });
+// [{ minute: 1797500000000, done: 812, dropped: 0, retried: 3, deferred: 0, reaped: 0, stale: 0 }, ...]
+```
+
+`from` and `to` are epoch ms, both minutes included, clamped to the kept
+minutes; minutes are on Valkey's clock. A read is one script that walks every
+minute of the range: all 7 days take ~18 ms of Valkey (about 2.6 ms per day), so poll
+a dashboard with a narrow range (the last hour) and read the whole week on
+demand. Each settle adds one write to the
+script that already bumps the counter, with no extra round trip (cost in
+[Performance](#per-minute-history-on-and-off)); each minute is one small hash
+that expires on its own when it leaves the retention, so old minutes go
+away even when the queue is idle. Every process that settles items must
+pass the same `history` option: a worker without it doesn't count in the
+buckets. With OpenTelemetry, skip it: your backend already keeps the history
+([why](docs/metrics.md#per-minute-history-in-valkey)).
+
 Missing: apart from `groupsWaiting`, `groupStats` and the optional
 `group_label`, the numbers are for the whole queue, and `list` does not filter by group.
 
@@ -569,6 +594,22 @@ BENCH_MACHINE=homelab-vm BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f b
 
 Past the ceiling, split the queue into several names on separate Valkey instances, a group always
 in the same one: [Sharding a queue across names](docs/production.md#sharding-a-queue-across-names).
+
+### Per-minute history, on and off
+
+`drain-unordered` (100k items, 1,000 groups, 4 processes × 64) with the `history` option off and
+on, `pnpm bench --drivers fairqueue --workloads drain-unordered --rounds 3`, six sessions
+alternating off and on (`BENCH_FAIRQUEUE_HISTORY=1` turns it on in the bench's driver). Median
+(min–max) of the 9 rounds each; laptop (M5 Pro, Valkey 8.1 in Docker, other containers running):
+
+| `history` | items/s             | Valkey CPU / 1k items | Valkey commands / item |
+| --------- | ------------------- | --------------------- | ---------------------- |
+| off       | 47.4k (43.7k–53.8k) | 18.8 ms (17.1–21.3)   | 18                     |
+| on        | 48.1k (42.5k–51.1k) | 18.8 ms (18.1–21.5)   | 19                     |
+
+The one extra command per item (`HINCRBY` on the minute's hash; the `EXPIREAT` runs once per
+counter per minute) is below this laptop's noise: neither throughput nor CPU moved beyond the
+spread between rounds ([raw results](bench/results/2026-12-18-history-20/)). Kept for 7 days, the buckets take ~1.1 MB per queue (128 bytes a minute).
 
 ### Producing in bulk: `addMany`
 

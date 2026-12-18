@@ -157,6 +157,8 @@ The integration is ready when all six steps hold and every item of the
 - **Batched writes** (delivery receipts): `createMicroBatcher`, example 4.
 - **Multi-step items** that keep their step: `GroupedDefer` with
   `payload`, example 5.
+- **Charts without Prometheus or OTel**: the `history` queue option and
+  `queue.history()` ("Observability" in the README); with OTel, leave it off.
 - **Burst size**: `burst ≥ ceil(ratePerSecond × 0.01) + 1` ("Sizing the
   burst" in the README).
 - **Debugging a stuck item** without reading keys by hand: `queue.get(id)`

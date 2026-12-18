@@ -212,6 +212,21 @@ handler. `state: "free"`: `concurrency` minus busy, reported only when
 `workerMetrics` receives `concurrency`. Summed over processes, busy + free
 is the queue's total capacity.
 
+## Per-minute history in Valkey
+
+The queue's `history` option keeps the counters per minute in Valkey, read
+by `queue.history({ from, to })`, for teams that chart the queue without a
+metrics stack. The adapter does not export it, on purpose:
+
+- `fairqueue.queue.items.settled` already carries the same counts; the
+  backend's rate over it gives the same per-minute series, at any
+  resolution and kept as long as the backend keeps it.
+- A bucket is complete only when its minute ends, so exporting it would
+  report the current minute late or twice.
+- It costs a write per settle in Valkey that an OTel user gains nothing from.
+
+With the adapter, leave `history` off.
+
 ## Prometheus names
 
 The Prometheus exporter and the Collector's Prometheus exporter turn dots
