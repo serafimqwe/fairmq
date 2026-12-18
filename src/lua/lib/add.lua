@@ -10,13 +10,12 @@ local function addItem(id, g, s, payload, delayMs, cost, ordered, now, trace)
   -- Absent unless set, so an untraced item costs no extra field.
   if trace and trace ~= '' then redis.call('HSET', key, 'tr', trace) end
   redis.call('ZADD', P .. 'enq', at, id)
-  local len = redis.call('RPUSH', subKey(g, s), id)
-  local readyAt = at
-  if len == 1 then
-    readyAt = schedule(g, s, at)
-  elseif ordered ~= '1' then
-    redis.call('ZADD', P .. 'subs:' .. g, 'NX', at, s)
-    readyAt = placeReady(g, at)
+  if ordered ~= '1' then
+    local pushed = redis.call('RPUSH', subKey(g, s), id)
+    holdIfShared(g, s, id, at, now, pushed, false)
+    return at, scheduleUnordered(g, s, at) or false
   end
+  local readyAt = at
+  if redis.call('RPUSH', subKey(g, s), id) == 1 then readyAt = schedule(g, s, at) end
   return at, readyAt or false
 end

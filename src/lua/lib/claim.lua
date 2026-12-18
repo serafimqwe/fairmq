@@ -1,5 +1,38 @@
 --- @include "common"
 
+-- Bounds one marker's work; a subgroup with more due items keeps the marker and its turn.
+local PROMOTE_MAX = 100
+
+-- Unordered, on popping the marker: moves what is due to the list's head, in ready order.
+local function promoteDue(g, s, sk, now)
+  local lk = laterKey(g, s)
+  local due = redis.call('ZRANGEBYSCORE', lk, '-inf', now, 'LIMIT', 0, PROMOTE_MAX)
+  if #due > 0 then
+    redis.call('ZREM', lk, unpack(due))
+    for i = #due, 1, -1 do
+      redis.call('LPUSH', sk, due[i])
+    end
+  end
+  if redis.call('ZCARD', lk) > 0 then redis.call('RPUSH', sk, LATER_MARK) end
+end
+
+-- After a turn that served nothing: with only the marker left, the subgroup waits for its first item.
+local function rescoreHeld(g, s, sk, subsKey)
+  local len = redis.call('LLEN', sk)
+  if len == 0 then
+    redis.call('ZREM', subsKey, s)
+  elseif len == 1 and redis.call('LINDEX', sk, 0) == LATER_MARK then
+    local first = redis.call('ZRANGE', laterKey(g, s), 0, 0, 'WITHSCORES')
+    if #first == 0 then
+      redis.call('DEL', sk)
+      redis.call('ZREM', subsKey, s)
+    else
+      redis.call('ZADD', subsKey, first[2], s)
+    end
+  end
+  return redis.call('ZRANGE', subsKey, 0, 0, 'WITHSCORES')[2]
+end
+
 -- `waiter`: a worker id arms the wait, '' waits without arming, nil = busy caller (no wait math).
 -- `fine`: the caller's `fineNowMs()`, so a script that already read `TIME` doesn't read it again.
 local function claim(want, lease, ordered, rate, burst, waiter, fine)
@@ -45,6 +78,7 @@ local function claim(want, lease, ordered, rate, burst, waiter, fine)
         local s = head[1]
         local sk = subKey(g, s)
         local left = false
+        local held = false
         local id
         if ordered == '1' then
           id = redis.call('LINDEX', sk, 0)
@@ -53,6 +87,9 @@ local function claim(want, lease, ordered, rate, burst, waiter, fine)
         end
         if not id then
           left = true
+        elseif id == LATER_MARK then
+          promoteDue(g, s, sk, now)
+          held = true
         else
           local key = P .. 'item:' .. id
           local payload, attempts, enqueuedAt, notBefore, cost, scheduleKey, trace =
@@ -61,6 +98,10 @@ local function claim(want, lease, ordered, rate, burst, waiter, fine)
             if ordered == '1' then redis.call('LPOP', sk) end
             redis.call('ZREM', P .. 'enq', id)
             left = redis.call('LLEN', sk) == 0
+          elseif ordered ~= '1' and tonumber(notBefore) > now then
+            -- Pushed alone and then joined, or queued by an older version: hold it until due.
+            holdLater(g, s, id, tonumber(notBefore))
+            held = true
           else
             left = ordered == '1' or redis.call('LLEN', sk) == 0
             local tk = nextToken(key)
@@ -83,7 +124,9 @@ local function claim(want, lease, ordered, rate, burst, waiter, fine)
           end
         end
         step = step + 1
-        if left then
+        if held then
+          placeGroup(g, rescoreHeld(g, s, sk, subsKey), fine + step / 1000)
+        elseif left then
           redis.call('ZREM', subsKey, s)
           placeGroup(g, head[4], fine + step / 1000)
         else

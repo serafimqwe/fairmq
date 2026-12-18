@@ -15,6 +15,14 @@ local function subKey(g, s)
   return P .. 'sub:' .. g .. ':' .. s
 end
 
+-- Unordered: the subgroup's items not yet due, score = ready at, so `claim` never pops one early.
+local function laterKey(g, s)
+  return P .. 'later:' .. g .. ':' .. s
+end
+
+-- In an unordered list while `later:<g>:<s>` is non-empty: `claim` checks that zset only on popping it.
+local LATER_MARK = '\0later'
+
 -- `headScore`: the score of the group's first subgroup, nil when it has none.
 local function placeGroup(g, headScore, floor)
   if headScore == nil then
@@ -39,6 +47,29 @@ end
 local function schedule(g, s, at)
   redis.call('ZADD', P .. 'subs:' .. g, at, s)
   return placeReady(g, at)
+end
+
+-- Unordered: `LT`, since one item's time must not hold back the others already due in the subgroup.
+local function scheduleUnordered(g, s, at)
+  redis.call('ZADD', P .. 'subs:' .. g, 'LT', at, s)
+  return placeReady(g, at)
+end
+
+local function holdLater(g, s, id, at)
+  local lk = laterKey(g, s)
+  redis.call('ZADD', lk, at, id)
+  if redis.call('ZCARD', lk) == 1 then redis.call('RPUSH', subKey(g, s), LATER_MARK) end
+end
+
+-- Unordered, `id` just pushed and `len` long: a lone item waits on its subgroup's score instead.
+local function holdIfShared(g, s, id, at, now, len, atHead)
+  if at <= now or len == 1 then return end
+  if atHead then
+    redis.call('LPOP', subKey(g, s))
+  else
+    redis.call('RPOP', subKey(g, s))
+  end
+  holdLater(g, s, id, at)
 end
 
 -- `armed` is '<until ms>|<worker id>': the idle worker already waiting, and until when.
@@ -96,8 +127,14 @@ local function retry(id, ordered, at, countAttempt, now)
   redis.call('HSET', key, 'nb', at)
   if countAttempt then redis.call('HINCRBY', key, 'att', 1) end
   redis.call('ZADD', P .. 'enq', at, id)
-  if ordered ~= '1' then redis.call('LPUSH', subKey(g, s), id) end
-  local readyAt = schedule(g, s, at)
+  local readyAt
+  if ordered == '1' then
+    readyAt = schedule(g, s, at)
+  else
+    local pushed = redis.call('LPUSH', subKey(g, s), id)
+    holdIfShared(g, s, id, at, now, pushed, true)
+    readyAt = scheduleUnordered(g, s, at)
+  end
   if readyAt then wake(readyAt, now) end
   return 1
 end
