@@ -76,7 +76,8 @@ for (const server of servers) {
       failed.push(server);
     }
   } finally {
-    compose(["down"]);
+    // With the profile, so the exited `calibrate` container goes too.
+    compose(["--profile", "bench", "down"]);
   }
 }
 
