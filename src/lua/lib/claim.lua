@@ -55,8 +55,8 @@ local function claim(want, lease, ordered, rate, burst, waiter, fine)
           left = true
         else
           local key = P .. 'item:' .. id
-          local payload, attempts, enqueuedAt, notBefore, cost, scheduleKey =
-            unpack(redis.call('HMGET', key, 'p', 'att', 'enq', 'nb', 'c', 'sk'))
+          local payload, attempts, enqueuedAt, notBefore, cost, scheduleKey, trace =
+            unpack(redis.call('HMGET', key, 'p', 'att', 'enq', 'nb', 'c', 'sk', 'tr'))
           if not payload then
             if ordered == '1' then redis.call('LPOP', sk) end
             redis.call('ZREM', P .. 'enq', id)
@@ -78,6 +78,7 @@ local function claim(want, lease, ordered, rate, burst, waiter, fine)
             out[#out + 1] = notBefore
             out[#out + 1] = tk
             out[#out + 1] = scheduleKey or ''
+            out[#out + 1] = trace or ''
             got = got + 1
           end
         end

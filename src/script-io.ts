@@ -1,6 +1,7 @@
 /** Converts between the queue's calls and its scripts' ARGV and replies. */
 import { SCRIPTS } from "./generated/scripts.js";
 import type { GroupedAddInput, GroupedItem, GroupedPoll, ScriptList } from "./queue.js";
+import { traceArg } from "./traceparent.js";
 
 type ScriptName = keyof typeof SCRIPTS;
 
@@ -34,10 +35,11 @@ export function itemArgs(input: GroupedAddInput) {
     payload: input.payload,
     delayMs: Math.max(0, Math.round(input.delayMs ?? 0)),
     cost: input.cost ?? 1,
+    trace: traceArg(input.trace),
   };
 }
 
-const FIELDS_PER_ITEM = 9;
+const FIELDS_PER_ITEM = 10;
 
 export function toPoll(flat: ScriptList): GroupedPoll {
   const [waitMs = -1, now = 0, ...fields] = flat;
@@ -57,6 +59,10 @@ export function toPoll(flat: ScriptList): GroupedPoll {
     const schedule = String(fields[i + 8]);
     if (schedule !== "") {
       item.schedule = schedule;
+    }
+    const trace = String(fields[i + 9]);
+    if (trace !== "") {
+      item.trace = trace;
     }
     items.push(item);
   }

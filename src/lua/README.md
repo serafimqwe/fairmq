@@ -30,7 +30,8 @@ cluster accepts undeclared keys in the declared key's slot, and the hash tag
 guarantees that one (`tests/cluster.test.ts`). Never build a key from `ARGV`
 without the prefix:
 
-- `item:<id>` hash — payload, group, subgroup, attempts, cost, deadline
+- `item:<id>` hash — payload, group, subgroup, attempts, cost, deadline, and
+  the producer's `traceparent` (`tr`) only when `add` received one
 - `sub:<g>:<s>` FIFO list of the subgroup's ids
 - `subs:<g>` zset of the group's subgroups with work, score = ready at
 - `ready` zset of groups, score = when the group can be served; a
@@ -48,8 +49,8 @@ without the prefix:
   reaped, stale), which only grow
 - `dead` zset of the dead letters, score = when the item was dropped
 - `dead:<id>` hash of a dead letter — payload, group, subgroup, attempts,
-  cost, enqueued at, dropped at (`at`), reason (`why`: attempts, terminal,
-  reaped) and the last error (`err`, `name: message`, at most 200 chars).
+  cost, enqueued at, `tr` if the item had one, dropped at (`at`), reason
+  (`why`: attempts, terminal, reaped) and the last error (`err`, `name: message`, at most 200 chars).
   `ack` with outcome `dropped` moves `item:<id>` here; every drop and every
   `reap` trims at most 10 of the oldest past the count or age cap, so the
   work per call stays bounded

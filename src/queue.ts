@@ -62,6 +62,8 @@ export interface GroupedItem {
   token: string;
   /** The key of the schedule this item is a run of, if any. */
   schedule?: string;
+  /** The W3C `traceparent` given to `add`, the same on every attempt; absent when none was. */
+  trace?: string;
 }
 
 /** What a `poll` returns: the items and how long to wait for the next ready one. */
@@ -88,6 +90,11 @@ export interface GroupedAddInput {
   delayMs?: number;
   /** Tokens the item spends from the group's bucket (default 1; 0 = already admitted). */
   cost?: number;
+  /**
+   * A W3C `traceparent` (`00-<trace id>-<span id>-<flags>`), handed to the worker as `item.trace`;
+   * `withTrace` from `@jacksonserafim/fairqueue/otel` fills it from the active span.
+   */
+  trace?: string;
 }
 
 /** A bucket's throughput: tokens per second and how many it holds. */
@@ -191,12 +198,14 @@ export class GroupedQueue {
    */
   async addMany(inputs: ReadonlyArray<GroupedAddInput>): Promise<Array<boolean>> {
     const added: Array<boolean> = [];
+    // Validated up front, so a bad item fails the call before any chunk is written.
+    const all = inputs.map((input) => {
+      const a = itemArgs(input);
+      return [a.id, a.group, a.sub, a.payload, String(a.delayMs), String(a.cost), a.trace];
+    });
     // One chunk at a time: two items of a subgroup in different chunks keep their order.
-    for (let start = 0; start < inputs.length; start += ADD_MANY_CHUNK) {
-      const items = inputs.slice(start, start + ADD_MANY_CHUNK).flatMap((input) => {
-        const a = itemArgs(input);
-        return [a.id, a.group, a.sub, a.payload, String(a.delayMs), String(a.cost)];
-      });
+    for (let start = 0; start < all.length; start += ADD_MANY_CHUNK) {
+      const items = all.slice(start, start + ADD_MANY_CHUNK).flat();
       const flags = await this.redis.gqAddMany(
         this.prefix,
         ...scriptArgv("addMany", { ordered: this.orderedFlag }, items),

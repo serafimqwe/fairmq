@@ -6,7 +6,7 @@
 --- @arg burst
 --- @arg waiter
 
--- Returns {waitMs (-1 = queue empty), now, then per item: id, payload, group, sub, attempts, enq, nb, tk}.
+-- Returns {waitMs (-1 = queue empty), now, then per item: id, payload, group, sub, attempts, enq, nb, tk, schedule key, trace}.
 return claim(
   tonumber(ARG.want),
   tonumber(ARG.lease),

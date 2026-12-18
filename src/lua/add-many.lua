@@ -2,11 +2,11 @@
 --- @arg ordered
 --- @rest items
 
--- `items` are id, group, sub, payload, delayMs, cost. Returns 1 (added) or 0 (already existed) per item.
+-- `items` are id, group, sub, payload, delayMs, cost, trace. Returns 1 (added) or 0 (already existed) per item.
 local now = nowMs()
 local added = {}
 local readyNow, nextAt = false, nil
-for i = REST, #ARGV, 6 do
+for i = REST, #ARGV, 7 do
   local at, readyAt = addItem(
     ARGV[i],
     ARGV[i + 1],
@@ -15,7 +15,8 @@ for i = REST, #ARGV, 6 do
     ARGV[i + 4],
     ARGV[i + 5],
     ARG.ordered,
-    now
+    now,
+    ARGV[i + 6]
   )
   added[#added + 1] = at and 1 or 0
   if readyAt and readyAt <= now then
