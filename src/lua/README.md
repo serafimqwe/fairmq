@@ -33,6 +33,13 @@ without the prefix:
 - `item:<id>` hash — payload, group, subgroup, attempts, cost, deadline, and
   the producer's `traceparent` (`tr`) only when `add` received one
 - `sub:<g>:<s>` FIFO list of the subgroup's ids
+- `later:<g>:<s>` zset of an unordered subgroup's items not yet due, score
+  = ready at. While it exists, `sub:<g>:<s>` holds one marker (`\0later`)
+  in place of those items; `claim` reads the zset only when it pops the marker
+- `later` zset indexing those subgroups, member `<g>\0<s>`, score = when to
+  check it (its earliest deferred item). `reap` checks at most 100 due entries
+  per run and gives back the marker and the score a version without `later:`
+  dropped, so a rolling deploy delays those items by one reap interval at most
 - `subs:<g>` zset of the group's subgroups with work, score = ready at
 - `ready` zset of groups, score = when the group can be served; a
   paused group scores at its pause's end, or is absent when the pause
@@ -89,7 +96,11 @@ someone else took.
 ORDERED mode: the subgroup's head stays in the list until `ack`, and the
 subgroup leaves `subs:<g>` while it is in flight — concurrency 1 per
 subgroup. Invariant: a non-empty subgroup is scheduled in `subs:<g>` OR
-has its head in flight. UNORDERED mode: the head leaves on `claim`.
+has its head in flight. UNORDERED mode: the head leaves on `claim`, and
+the subgroup scores at its earliest due item. An item due later goes to
+`later:<g>:<s>` when the subgroup holds others; alone, it stays in the list
+and its subgroup's score holds it. `claim` moves an item it pops before its
+`nb` there too, so no item leaves before its time.
 
 The rotation: serving a group re-scores it to "now", with the
 microsecond fraction of `TIME` (plus 1 µs per item served in the same `claim`,

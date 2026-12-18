@@ -15,6 +15,8 @@ local due = redis.call('ZRANGEBYSCORE', subsKey, '-inf', now, 'LIMIT', 0, budget
 local awaiting = 0
 for _, s in ipairs(due) do
   awaiting = awaiting + redis.call('LLEN', subKey(g, s))
+  -- The marker is not an item: an unordered subgroup holds one while it has deferred items.
+  if redis.call('EXISTS', laterKey(g, s)) == 1 then awaiting = awaiting - 1 end
 end
 local exact = 1
 if #due == budget and redis.call('ZCOUNT', subsKey, '-inf', now) > budget then exact = 0 end
