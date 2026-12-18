@@ -169,5 +169,9 @@ The integration is ready when all six steps hold and every item of the
   operator's brake): `queue.pause(group, untilMs?)` / `resume`, or
   `pauseAll` / `resumeAll` for the whole queue; "Pausing a group or the
   queue" in the README.
-- **What does not exist yet** (priority, cron):
+- **Recurring work** (a daily report, a sync every 5 minutes):
+  `queue.schedule(key, { every, item })` with a `sub` of its own; a `cron`
+  rule needs `cron-parser` installed. "Schedules (repeated items)" in the
+  README.
+- **What does not exist yet** (priority):
   "What the queue covers" and "Status" in the README.
