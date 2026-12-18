@@ -16,6 +16,9 @@ import type {
 import { connectionTo, loadEverywhere } from "./cluster.js";
 import { GROUP_STATS_BUDGET, toGroupStats, toGroupsWaiting } from "./groups.js";
 import type { GroupStats, GroupWaiting } from "./groups.js";
+import { itemArgs, scriptArgv, toPoll, untilArg } from "./script-io.js";
+import { GroupedSchedules } from "./schedules.js";
+import type { GroupedRunStart, GroupedScheduleInfo, GroupedScheduleInput } from "./schedules.js";
 import { heartbeatArgs, toWorkerInfos, WORKERS_LIMIT } from "./liveness.js";
 import { toStats } from "./stats.js";
 import type { GroupedQueueStats } from "./stats.js";
@@ -57,6 +60,8 @@ export interface GroupedItem {
   claimedAt: number;
   /** The owner token of this `claim`: `ack`, `fail` and `extend` require it. */
   token: string;
+  /** The key of the schedule this item is a run of, if any. */
+  schedule?: string;
 }
 
 /** What a `poll` returns: the items and how long to wait for the next ready one. */
@@ -91,7 +96,7 @@ export interface GroupRate {
   burst: number;
 }
 
-type ScriptList = Array<string | number>;
+export type ScriptList = Array<string | number>;
 
 /** The queue's scripts, as `defineGroupedCommands` registers them on a client. */
 export interface GroupedCommands {
@@ -118,25 +123,16 @@ export interface GroupedCommands {
   gqGroupStats(prefix: string, ...args: Array<string>): Promise<Array<number>>;
   gqWorkers(prefix: string, ...args: Array<string>): Promise<ScriptList>;
   gqRemoveWorker(prefix: string, ...args: Array<string>): Promise<number>;
+  gqSchedule(prefix: string, ...args: Array<string>): Promise<ScriptList>;
+  gqUnschedule(prefix: string, ...args: Array<string>): Promise<number>;
+  gqStartRun(prefix: string, ...args: Array<string>): Promise<number>;
+  gqListSchedules(prefix: string, ...args: Array<string>): Promise<Array<string>>;
 }
 
 export interface GroupedRedis extends Redis, GroupedCommands {}
 
 /** A cluster client with the scripts: each queue's keys share one hash tag, so one slot. */
 export interface GroupedCluster extends Cluster, GroupedCommands {}
-
-type ScriptName = keyof typeof SCRIPTS;
-
-type ArgsOf<N extends ScriptName> = Record<(typeof SCRIPTS)[N]["args"][number], string | number>;
-
-function scriptArgv<N extends ScriptName>(
-  name: N,
-  values: ArgsOf<N>,
-  rest: ReadonlyArray<string> = [],
-): Array<string> {
-  const names: ReadonlyArray<keyof ArgsOf<N>> = SCRIPTS[name].args;
-  return [...names.map((key) => String(values[key])), ...rest];
-}
 
 // Past 500 items a chunk saves no CPU per add and only blocks Valkey longer (README, Performance).
 const ADD_MANY_CHUNK = 500;
@@ -167,6 +163,7 @@ export class GroupedQueue {
   readonly prefix: string;
   private readonly orderedFlag: string;
   private readonly deadCaps: { deadMax: number; deadMaxAgeMs: number };
+  private readonly schedules: GroupedSchedules;
 
   constructor(
     private readonly redis: GroupedRedis | GroupedCluster,
@@ -175,6 +172,7 @@ export class GroupedQueue {
     this.prefix = `gq:{${options.name}}:`;
     this.orderedFlag = options.ordered ? "1" : "0";
     this.deadCaps = deadCapsOf(options.deadLetter);
+    this.schedules = new GroupedSchedules(redis, this.prefix, this.orderedFlag);
   }
 
   /** Idempotent by id: an item that already exists is not added again. */
@@ -518,6 +516,33 @@ export class GroupedQueue {
     return (await this.redis.gqResumeAll(this.prefix)) === 1;
   }
 
+  /**
+   * Keeps one run of `item` queued for the next window of `every`; a worker that claims it
+   * queues the following one, once per window, so missed windows fire once. The same key and rule
+   * keep the pending run (safe to call on every start); another rule replaces it. Returns its time.
+   */
+  async schedule(key: string, input: GroupedScheduleInput): Promise<number> {
+    return this.schedules.schedule(key, input);
+  }
+
+  /** Removes the schedule and its pending run; a run whose handler started finishes. `false` = no such schedule. */
+  async unschedule(key: string): Promise<boolean> {
+    return this.schedules.unschedule(key);
+  }
+
+  /** Every schedule, next run first. */
+  async listSchedules(): Promise<Array<GroupedScheduleInfo>> {
+    return this.schedules.list();
+  }
+
+  /**
+   * Fires a claimed run's window (sets the schedule's next run) before its handler runs; for a
+   * plain item, `run`. `startGroupedWorker` calls it; a consumer of its own must too.
+   */
+  async startScheduledRun(item: GroupedItem): Promise<GroupedRunStart> {
+    return this.schedules.start(item);
+  }
+
   /** The item and its state, read in one script against the server's clock; `null` = not in the queue. */
   async get(id: string): Promise<GroupedItemInfo | null> {
     const fields = await this.redis.gqGetItem(this.prefix, ...scriptArgv("getItem", { id }));
@@ -586,46 +611,4 @@ export class GroupedQueue {
   get wakeKey(): string {
     return `${this.prefix}wake`;
   }
-}
-
-function untilArg(untilMs: number | undefined): string {
-  if (untilMs === undefined) {
-    return "";
-  }
-  if (!Number.isFinite(untilMs)) {
-    throw new RangeError(`pause needs a finite untilMs in epoch ms (got ${untilMs})`);
-  }
-  return String(Math.ceil(untilMs));
-}
-
-function itemArgs(input: GroupedAddInput) {
-  return {
-    id: input.id,
-    group: input.group,
-    sub: input.sub,
-    payload: input.payload,
-    delayMs: Math.max(0, Math.round(input.delayMs ?? 0)),
-    cost: input.cost ?? 1,
-  };
-}
-
-const FIELDS_PER_ITEM = 8;
-
-function toPoll(flat: ScriptList): GroupedPoll {
-  const [waitMs = -1, now = 0, ...fields] = flat;
-  const items: Array<GroupedItem> = [];
-  for (let i = 0; i + FIELDS_PER_ITEM - 1 < fields.length; i += FIELDS_PER_ITEM) {
-    items.push({
-      id: String(fields[i]),
-      payload: String(fields[i + 1]),
-      group: String(fields[i + 2]),
-      sub: String(fields[i + 3]),
-      attempts: Number(fields[i + 4]),
-      enqueuedAt: Number(fields[i + 5]),
-      readyAt: Number(fields[i + 6]),
-      claimedAt: Number(now),
-      token: String(fields[i + 7]),
-    });
-  }
-  return { items, waitMs: Number(waitMs) };
 }

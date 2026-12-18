@@ -48,6 +48,13 @@ export {
   type GroupWaitingState,
 } from "./groups.js";
 export type { GroupedHeartbeat, GroupedWorkerInfo } from "./liveness.js";
+export type {
+  GroupedRunStart,
+  GroupedScheduleEvery,
+  GroupedScheduleInfo,
+  GroupedScheduleInput,
+  GroupedScheduleItem,
+} from "./schedules.js";
 export { createMicroBatcher, type MicroBatcher } from "./batcher.js";
 export {
   BudgetExceededError,

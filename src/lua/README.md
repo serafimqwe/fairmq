@@ -66,6 +66,13 @@ without the prefix:
 - `worker:<id>` hash — host, pid, concurrency (`conc`), items in flight
   (`busy`), first (`start`) and last (`seen`) heartbeat; expires at the
   same deadline as its `workers` entry
+- `sched` zset of the schedules, score = the pending run's window
+- `sched:<key>` hash of a schedule — the rule (`every`, JSON), the run's
+  group, subgroup, payload and cost, the pending window (`next`) and the last
+  fired one (`last`). The pending run is `item:<key>:<next>`, with `sk` (the
+  schedule's key) and `sp` (`1` until its window fires); `startRun` clears `sp`,
+  sets `next` and queues the following run in one script, and `reap` never
+  drops or charges a run with `sp`
 - `armed` `<time>|<worker>`: an idle worker is already waiting until that
   time, so a deferred item due later needs no
   signal; expires on its own if the worker disappears
