@@ -11,7 +11,7 @@ import { connectRedis } from "../connection.js";
 import type { ConnectionRole } from "../connection.js";
 import { decodePayload, encodePayload } from "../payload.js";
 import type { BenchItem, Driver, QueueSpec } from "../types.js";
-import { FAIRQUEUE_CONFIG } from "./config.js";
+import { FAIRQUEUE_CONFIG, FAIRQUEUE_HISTORY } from "./config.js";
 
 const DOCS = "https://github.com/serafimqwe/fairqueue#readme";
 
@@ -26,6 +26,7 @@ function queueOptions(spec: QueueSpec): GroupedQueueOptions {
     name: spec.name,
     ordered: spec.ordered,
     leaseMs: spec.leaseMs,
+    history: FAIRQUEUE_HISTORY ? {} : false,
   };
   if (spec.ratePerSecond !== undefined) {
     options.ratePerSecond = spec.ratePerSecond;
@@ -52,7 +53,7 @@ async function connect(url: string, role: ConnectionRole): Promise<GroupedRedis>
 
 const driver: Driver = {
   name: "fairqueue",
-  version: packageVersion(),
+  version: FAIRQUEUE_HISTORY ? `${packageVersion()}+history` : packageVersion(),
   supports: new Set(["groups", "ordered", "groupRate", "delay", "batchAdd"]),
   docs: {
     groups: DOCS,
