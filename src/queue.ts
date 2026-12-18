@@ -91,7 +91,6 @@ export interface GroupRate {
   burst: number;
 }
 
-
 type ScriptList = Array<string | number>;
 
 /** The queue's scripts, as `defineGroupedCommands` registers them on a client. */
@@ -289,7 +288,10 @@ export class GroupedQueue {
     return moved === 1;
   }
 
-  /** Renews every lease at once, with the worker's heartbeat if given; returns the ids whose lease was lost. */
+  /**
+   * Renews every lease at once; returns the ids whose lease was lost.
+   * @param beat @internal The worker's heartbeat, sent by `startGroupedWorker`.
+   */
   async extend(
     leases: ReadonlyArray<GroupedLease>,
     beat?: GroupedHeartbeat,
@@ -304,7 +306,8 @@ export class GroupedQueue {
 
   /**
    * The workers whose last heartbeat is within their staleness window (3 renewals, at least 3 s),
-   * oldest first, at most 1000. Trims the ones past it, so a killed worker leaves on its own.
+   * oldest first, at most 1000 (no cursor). Trims the ones past it, so a killed worker leaves on
+   * its own. `startedAt` restarts if a worker was cut off for longer than the window.
    */
   async workers(): Promise<Array<GroupedWorkerInfo>> {
     const args = scriptArgv("workers", { limit: WORKERS_LIMIT });

@@ -60,23 +60,24 @@ Every name is under `fairqueue.*`. A **stable** instrument keeps its name,
 unit and attributes within a major version; renaming one is a breaking
 change. An **experimental** one may still change in a minor version.
 
-| Instrument                      | Type              | Unit      | Attributes                                | Stability    | Exported by     |
-| ------------------------------- | ----------------- | --------- | ----------------------------------------- | ------------ | --------------- |
-| `fairqueue.queue.items`         | ObservableGauge   | `{item}`  | `queue`, `state`                          | stable       | the one process |
-| `fairqueue.queue.groups`        | ObservableGauge   | `{group}` | `queue`                                   | stable       | the one process |
-| `fairqueue.queue.oldest_wait`   | ObservableGauge   | `s`       | `queue`                                   | stable       | the one process |
-| `fairqueue.queue.groups.paused` | ObservableGauge   | `{group}` | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.paused`        | ObservableGauge   | (none)    | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.dead_letters`  | ObservableGauge   | `{item}`  | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.items.settled` | ObservableCounter | `{item}`  | `queue`, `outcome`                        | stable       | the one process |
-| `fairqueue.group.turn_wait`     | ObservableGauge   | `s`       | `queue`, `state`, `rank` or `group_label` | experimental | the one process |
-| `fairqueue.item.wait`           | Histogram         | `s`       | `queue`, `group_label`?                   | stable       | every worker    |
-| `fairqueue.item.duration`       | Histogram         | `s`       | `queue`, `outcome`, `group_label`?        | stable       | every worker    |
-| `fairqueue.worker.slots`        | ObservableGauge   | `{slot}`  | `queue`, `state`                          | experimental | every worker    |
+| Instrument                      | Type              | Unit       | Attributes                                | Stability    | Exported by     |
+| ------------------------------- | ----------------- | ---------- | ----------------------------------------- | ------------ | --------------- |
+| `fairqueue.queue.items`         | ObservableGauge   | `{item}`   | `queue`, `state`                          | stable       | the one process |
+| `fairqueue.queue.groups`        | ObservableGauge   | `{group}`  | `queue`                                   | stable       | the one process |
+| `fairqueue.queue.oldest_wait`   | ObservableGauge   | `s`        | `queue`                                   | stable       | the one process |
+| `fairqueue.queue.groups.paused` | ObservableGauge   | `{group}`  | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.paused`        | ObservableGauge   | (none)     | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.dead_letters`  | ObservableGauge   | `{item}`   | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.workers`       | ObservableGauge   | `{worker}` | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.items.settled` | ObservableCounter | `{item}`   | `queue`, `outcome`                        | stable       | the one process |
+| `fairqueue.group.turn_wait`     | ObservableGauge   | `s`        | `queue`, `state`, `rank` or `group_label` | experimental | the one process |
+| `fairqueue.item.wait`           | Histogram         | `s`        | `queue`, `group_label`?                   | stable       | every worker    |
+| `fairqueue.item.duration`       | Histogram         | `s`        | `queue`, `outcome`, `group_label`?        | stable       | every worker    |
+| `fairqueue.worker.slots`        | ObservableGauge   | `{slot}`   | `queue`, `state`                          | experimental | every worker    |
 
 `queue` is the queue's `name`. `group_label` is present only when
-`groupLabel` returns a value. The pause and dead letter gauges are
-experimental because `pause` and the dead letter set are new.
+`groupLabel` returns a value. The pause, dead letter and worker gauges are
+experimental because `pause`, the dead letter set and worker liveness are new.
 
 ### `fairqueue.queue.items`
 
@@ -108,6 +109,14 @@ lag alert: they say why it fired.
 Dropped items kept in the dead letter set now, from `stats().deadLetters`.
 A gauge, not a counter: `retryDropped`, `purgeDropped` and the caps remove
 items. The drop rate is `items.settled{outcome="dropped"}`.
+
+### `fairqueue.queue.workers`
+
+Live workers, from `stats().workers`: those with a heartbeat in their last
+three renewal intervals (`max(3 s, ~leaseMs)`). A worker that stops leaves
+at once; one that is killed leaves about one lease later. Workers on a
+version without heartbeats are not counted. `queue.workers()` lists them
+with host, pid, concurrency and load.
 
 ### `fairqueue.queue.items.settled`
 
@@ -238,6 +247,9 @@ sum by (queue) (increase(fairqueue_queue_items_settled_total{outcome="stale"}[10
 
 # Dead letters near the cap (deadLetter.maxCount, 10 000 here): the oldest are being trimmed.
 max by (queue) (fairqueue_queue_dead_letters) > 9000
+
+# No live worker (use for: 2m, longer than a deploy's gap).
+max by (queue) (fairqueue_queue_workers) == 0
 
 # Capacity: in flight near every worker slot for a long time (use for: 15m).
   sum by (queue) (fairqueue_queue_items{state="inflight"})
