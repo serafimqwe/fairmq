@@ -220,6 +220,20 @@ describe("the queue on a cluster", () => {
     expect(await q.purgeDropped()).toBe(1);
   });
 
+  it("keeps schedules and their runs in the queue's slot", async () => {
+    const q = queue();
+    const nextRunAt = await q.schedule("tick", {
+      every: { ms: 60_000 },
+      item: { group: "g", sub: "s", payload: "p" },
+    });
+    expect(await q.listSchedules()).toEqual([
+      { key: "tick", every: { ms: 60_000 }, nextRunAt, lastRunAt: null },
+    ]);
+    expect((await q.stats()).schedules).toBe(1);
+    expect(await q.unschedule("tick")).toBe(true);
+    expect((await q.list("deferred")).items).toEqual([]);
+  });
+
   it("keeps aliases in the queue's slot", async () => {
     const q = queue();
     await q.add({ id: "a", group: "g", sub: "s", payload: "" });
