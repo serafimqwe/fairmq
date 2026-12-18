@@ -7,7 +7,7 @@ local function ack(id, tk, ordered, outcome, now, dead)
   local key = P .. 'item:' .. id
   local g, s, owner = unpack(redis.call('HMGET', key, 'g', 's', 'tk'))
   if not g or owner ~= tk then
-    count('stale')
+    count('stale', now)
     return 0
   end
   -- No `ZREM enq`: only `add` (no token yet) and `retry` (new token) put an item there.
@@ -17,7 +17,7 @@ local function ack(id, tk, ordered, outcome, now, dead)
   else
     redis.call('DEL', key)
   end
-  if outcome then count(outcome) end
+  if outcome then count(outcome, now) end
   if ordered ~= '1' then return 1 end
   local sk = subKey(g, s)
   if redis.call('LINDEX', sk, 0) == id then

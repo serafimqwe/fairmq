@@ -60,8 +60,22 @@ local function wake(at, now)
   redis.call('ZADD', P .. 'wake', 'LT', at, 'next')
 end
 
-local function count(field)
+-- Minutes of per-minute history to keep; 0 = off. Each settling script sets it from its argument.
+local historyMinutes = 0
+
+-- The bucket of `now`'s minute expires `historyMinutes` after it, so old minutes leave with no traffic.
+local function countMinute(field, now)
+  local minute = math.floor(now / 60000)
+  local key = P .. 'hist:' .. minute
+  if redis.call('HINCRBY', key, field, 1) == 1 then
+    redis.call('EXPIREAT', key, (minute + historyMinutes) * 60)
+  end
+end
+
+-- `now` may be nil where the script has not read the clock: history off then costs no `TIME`.
+local function count(field, now)
   redis.call('HINCRBY', P .. 'count', field, 1)
+  if historyMinutes > 0 then countMinute(field, now or nowMs()) end
 end
 
 local function owns(key, tk)

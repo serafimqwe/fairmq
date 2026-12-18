@@ -46,6 +46,7 @@ describe("lua build", () => {
       "gqUnschedule",
       "gqStartRun",
       "gqListSchedules",
+      "gqHistory",
     ];
     expect(
       Object.values(SCRIPTS)

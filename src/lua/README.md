@@ -47,6 +47,9 @@ without the prefix:
   time of the next deferred item. Two members at most
 - `count` hash of the counters (done, dropped, retried, deferred,
   reaped, stale), which only grow
+- `hist:<minute>` hash of the counters settled in that minute (epoch
+  minutes on `TIME`), only with the `history` option; it expires
+  `retention` minutes after the minute starts
 - `dead` zset of the dead letters, score = when the item was dropped
 - `dead:<id>` hash of a dead letter — payload, group, subgroup, attempts,
   cost, enqueued at, `tr` if the item had one, dropped at (`at`), reason

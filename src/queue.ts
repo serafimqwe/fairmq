@@ -15,6 +15,12 @@ import type {
 } from "./inspect.js";
 import { connectionTo, loadEverywhere } from "./cluster.js";
 import { GROUP_STATS_BUDGET, toGroupStats, toGroupsWaiting } from "./groups.js";
+import { historyMinutesOf, rangeArg, toHistory } from "./history.js";
+import type {
+  GroupedHistoryBucket,
+  GroupedHistoryOptions,
+  GroupedHistoryRange,
+} from "./history.js";
 import type { GroupStats, GroupWaiting } from "./groups.js";
 import { itemArgs, scriptArgv, toPoll, untilArg } from "./script-io.js";
 import { GroupedSchedules } from "./schedules.js";
@@ -45,6 +51,11 @@ export interface GroupedQueueOptions {
    * or `maxAgeMs` (defaults 10000 and 7 days). `false` deletes a dropped item, payload included.
    */
   deadLetter?: GroupedDeadLetterOptions | false;
+  /**
+   * Off by default. On, every settle also counts in a per-minute bucket in Valkey, read by
+   * `history()`: one more write per settle, in the same script.
+   */
+  history?: GroupedHistoryOptions | false;
 }
 
 export interface GroupedItem {
@@ -134,6 +145,7 @@ export interface GroupedCommands {
   gqUnschedule(prefix: string, ...args: Array<string>): Promise<number>;
   gqStartRun(prefix: string, ...args: Array<string>): Promise<number>;
   gqListSchedules(prefix: string, ...args: Array<string>): Promise<Array<string>>;
+  gqHistory(prefix: string, ...args: Array<string>): Promise<Array<number>>;
 }
 
 export interface GroupedRedis extends Redis, GroupedCommands {}
@@ -171,6 +183,7 @@ export class GroupedQueue {
   private readonly orderedFlag: string;
   private readonly deadCaps: { deadMax: number; deadMaxAgeMs: number };
   private readonly schedules: GroupedSchedules;
+  private readonly historyMinutes: number;
 
   constructor(
     private readonly redis: GroupedRedis | GroupedCluster,
@@ -179,6 +192,7 @@ export class GroupedQueue {
     this.prefix = `gq:{${options.name}}:`;
     this.orderedFlag = options.ordered ? "1" : "0";
     this.deadCaps = deadCapsOf(options.deadLetter);
+    this.historyMinutes = historyMinutesOf(options.history);
     this.schedules = new GroupedSchedules(redis, this.prefix, this.orderedFlag);
   }
 
@@ -244,6 +258,7 @@ export class GroupedQueue {
       token,
       ordered: this.orderedFlag,
       outcome,
+      historyMinutes: this.historyMinutes,
       ...this.dropArgs(drop),
     });
     return (await this.redis.gqAck(this.prefix, ...args)) === 1;
@@ -264,6 +279,7 @@ export class GroupedQueue {
         token,
         outcome,
         want: max,
+        historyMinutes: this.historyMinutes,
         ...this.claimArgs(),
         ...this.dropArgs(drop),
       }),
@@ -290,6 +306,7 @@ export class GroupedQueue {
         delayMs: Math.max(0, Math.round(delayMs)),
         countAttempt: opts.countAttempt ? "1" : "0",
         payload: opts.payload ?? "",
+        historyMinutes: this.historyMinutes,
       }),
     );
     return moved === 1;
@@ -340,6 +357,7 @@ export class GroupedQueue {
         max,
         guardMs,
         maxAttempts,
+        historyMinutes: this.historyMinutes,
         ...this.deadCaps,
       }),
     );
@@ -429,6 +447,23 @@ export class GroupedQueue {
 
   async stats(): Promise<GroupedQueueStats> {
     return toStats(await this.redis.gqStats(this.prefix));
+  }
+
+  /**
+   * The per-minute buckets of the counters from `from` to `to` (epoch ms, both minutes included),
+   * oldest first, a minute without settles as zeros. Clamped to the kept minutes, so at most
+   * `retentionMinutes` buckets. Throws when the queue's options leave `history` off.
+   */
+  async history(range: GroupedHistoryRange = {}): Promise<Array<GroupedHistoryBucket>> {
+    if (this.historyMinutes === 0) {
+      throw new Error(`history is off for queue ${this.options.name}: set the history option`);
+    }
+    const args = scriptArgv("history", {
+      fromMs: rangeArg(range.from, "from"),
+      toMs: rangeArg(range.to, "to"),
+      keep: this.historyMinutes,
+    });
+    return toHistory(await this.redis.gqHistory(this.prefix, ...args));
   }
 
   /**
