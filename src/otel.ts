@@ -6,7 +6,13 @@ import type {
   Observable,
   ObservableGauge,
 } from "@opentelemetry/api";
-import type { GroupedCounters, GroupedQueue, GroupedQueueStats, GroupWaiting } from "./queue.js";
+import type {
+  GroupedCounters,
+  GroupedQueue,
+  GroupedQueueStats,
+  GroupWaiting,
+  GroupWaitingState,
+} from "./queue.js";
 import type { GroupedWorkerHooks } from "./worker.js";
 
 /** Where a failed collection is reported; a `GroupedLogger` (a `pino`) fits. Default: OTel's `diag`. */
@@ -139,16 +145,18 @@ export function instrumentQueue(
   // A cumulative SDK keeps exporting a series it stopped seeing, so a rank or label that left the top N reports 0, not its last wait.
   function observeWaiting(result: BatchObservableResult, waiting: Array<GroupWaiting>): void {
     const top = new Map<string, { attributes: Attributes; seconds: number }>();
-    for (const [index, { group, waitingMs, state }] of waiting.entries()) {
-      // A pause with no end (-1) has no time to report; stats().paused counts it.
-      if (waitingMs < 0) {
-        continue;
-      }
+    const ranks = new Map<GroupWaitingState, number>();
+    // A pause with no end (-1) has no time to report; stats().paused counts it.
+    const timed = waiting.filter(({ waitingMs }) => waitingMs >= 0);
+    // Rank within each state, longest first, so rank 1 is the worst of every state.
+    for (const { group, waitingMs, state } of timed.toSorted((x, y) => y.waitingMs - x.waitingMs)) {
+      const rank = (ranks.get(state) ?? 0) + 1;
+      ranks.set(state, rank);
       const label = groupLabel?.(group);
-      const key = label === undefined ? `rank:${state}:${index + 1}` : `label:${state}:${label}`;
+      const key = label === undefined ? `rank:${state}:${rank}` : `label:${state}:${label}`;
       const attributes =
         label === undefined
-          ? { queue: queueName, state, rank: index + 1 }
+          ? { queue: queueName, state, rank }
           : { queue: queueName, state, group_label: label };
       const seconds = Math.max(waitingMs / 1000, top.get(key)?.seconds ?? 0);
       top.set(key, { attributes, seconds });

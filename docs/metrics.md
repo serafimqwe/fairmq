@@ -131,13 +131,21 @@ time to report and is left out: `fairqueue.queue.groups.paused` counts it.
 A group with everything in flight, or with only deferred items, is not
 waiting for a turn and is not reported.
 
-**By rank, by default.** Each series is a position in the list, not a
-group: `rank` is `1` for the group waiting longest, up to `n`, in the
-order of `groupsWaiting` (ready groups first, then rate-limited, then
-paused). The group behind a rank changes from one collection to the next;
-the series stays. So the number of series is at most `n` per `state`
-however many groups the queue has. `groupsWaiting` (default 10, `0` turns
-the instrument off) sets `n`.
+**By rank, by default.** Each series is a position, not a group: `rank`
+counts within each `state`, from the longest value down. Rank 1 of
+`ready` is the group that has waited longest for a worker, rank 1 of
+`rate-limited` the one furthest from its next token, rank 1 of `paused`
+the one furthest from resuming; in every state, rank 1 is the worst. The
+group behind a rank changes from one collection to the next; the series
+stays. A state has at most `n` ranks, so the instrument has at most `3n`
+series (3 states × `n` ranks) however many groups the queue has.
+`groupsWaiting` (default 10, `0` turns the instrument off) sets `n`.
+
+The ranks cover only the `n` groups `groupsWaiting(n)` returns: ready
+groups first, then rate-limited ones nearest their token, then paused
+ones. So with `n` or more groups ready, no other state is reported, and
+rate-limited rank 1 is the furthest from its token among those that made
+the list, not among every rate-limited group.
 
 **Names, opt in.** `groupLabel(group)` reports a group under
 `group_label` instead of its rank; returning `undefined` keeps the rank.
@@ -148,7 +156,7 @@ the same way; don't pass the identity there, where every group would be a
 series in every histogram bucket.
 
 The trade-off: rank alone says how bad the top `n` waits are (an alert on
-`rank="1"` is the worst group's wait), but not who. Names say who, at the
+`rank="1"` is the worst group's wait in that state), but not who. Names say who, at the
 cost of one series per group that ever enters the top `n`. A cumulative
 SDK (the Prometheus exporter, the OTLP default) keeps exporting every
 series it has seen until the process restarts; a rank or a label that
