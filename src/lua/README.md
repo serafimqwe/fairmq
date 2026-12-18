@@ -59,6 +59,13 @@ without the prefix:
   `claim`'s loop; ended entries stay until the next `pause`/`resume`
 - `paused-all` `inf` or `<until ms>` (with `PXAT`, so it ends on its
   own): `claim` reads it once per call and hands out nothing while it exists
+- `workers` zset of live workers, score = when each counts as gone (last
+  heartbeat + three renewal intervals). Written by `extend`'s heartbeat,
+  trimmed by every heartbeat, `reap` and `workers`; it expires with its
+  last live worker
+- `worker:<id>` hash — host, pid, concurrency (`conc`), items in flight
+  (`busy`), first (`start`) and last (`seen`) heartbeat; expires at the
+  same deadline as its `workers` entry
 - `armed` `<time>|<worker>`: an idle worker is already waiting until that
   time, so a deferred item due later needs no
   signal; expires on its own if the worker disappears

@@ -1,9 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { performance } from "node:perf_hooks";
 import type { Cluster, Redis } from "ioredis";
 import type { GroupedDropInfo } from "./dead-letter.js";
 import { isCluster, nodeKey, nodeServing } from "./cluster.js";
+import { HEARTBEATS_MISSED } from "./liveness.js";
 import type { GroupedItem, GroupedOutcome, GroupedPoll, GroupedQueue } from "./queue.js";
 
 /** What the worker puts in a log line. */
@@ -137,9 +139,15 @@ export class GroupedDefer extends Error {
 }
 
 export interface GroupedWorker {
+  /** Drains the items in flight, then unlists the worker from `queue.workers()`. */
   stop(): Promise<void>;
   readonly active: number;
+  /** The worker's id in `queue.workers()`. */
+  readonly id: string;
 }
+
+// How long `stop` waits to unlist the worker; past it, the entry ages out on its own.
+const UNLIST_TIMEOUT_MS = 2000;
 
 const CLUSTER_RETRY_MS = 100;
 
@@ -235,25 +243,31 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     })();
   }, reapEvery);
 
-  const keepAlive = setInterval(
-    () => {
-      if (inFlight.size === 0) {
-        return;
-      }
-      queue
-        .extend([...inFlight.values()])
-        .then((lostIds) => {
-          for (const id of lostIds) {
-            log.warn(
-              { err: null, itemId: id, group: inFlight.get(id)?.group },
-              "grouped lease lost",
-            );
-          }
-        })
-        .catch((error: unknown) => log.warn({ err: error }, "grouped lease renewal failed"));
-    },
-    Math.max(1000, Math.floor(leaseMs / 3)),
-  );
+  const renewEvery = Math.max(1000, Math.floor(leaseMs / 3));
+  const host = hostname();
+  // The heartbeat rides on the lease renewal, so a busy worker pays no extra round trip for it.
+  function renew(): Promise<void> {
+    const beat = {
+      workerId,
+      ttlMs: renewEvery * HEARTBEATS_MISSED,
+      host,
+      pid: process.pid,
+      concurrency: opts.concurrency,
+      busy: inFlight.size,
+    };
+    return queue
+      .extend([...inFlight.values()], beat)
+      .then((lostIds) => {
+        for (const id of lostIds) {
+          log.warn({ err: null, itemId: id, group: inFlight.get(id)?.group }, "grouped lease lost");
+        }
+      })
+      .catch((error: unknown) => log.warn({ err: error }, "grouped lease renewal failed"));
+  }
+  let renewal = renew();
+  const keepAlive = setInterval(() => {
+    renewal = renew();
+  }, renewEvery);
 
   function freeSlots(): number {
     return opts.concurrency - inFlight.size - slotsPromisedToPoll;
@@ -483,6 +497,17 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     blocking.disconnect();
   }
 
+  // After the last heartbeat lands: one still on its way would list the worker again.
+  async function unlist(lastBeat: Promise<void>): Promise<void> {
+    const removal = lastBeat
+      .then(() => queue.removeWorker(workerId))
+      .catch((error: unknown) => {
+        log.warn({ err: error }, "grouped worker unlist failed");
+      });
+    // Unref'd: a removal stuck on a dead Valkey must not keep the process alive.
+    await Promise.race([removal, sleep(UNLIST_TIMEOUT_MS, undefined, { ref: false })]);
+  }
+
   const loop = (async () => {
     while (running) {
       const free = freeSlots();
@@ -516,6 +541,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     get active() {
       return inFlight.size;
     },
+    id: workerId,
     async stop() {
       running = false;
       clearInterval(reaper);
@@ -528,6 +554,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         await sleep(50);
       }
       clearInterval(keepAlive);
+      await unlist(renewal);
     },
   };
 }

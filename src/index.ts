@@ -47,6 +47,7 @@ export {
   type GroupWaiting,
   type GroupWaitingState,
 } from "./groups.js";
+export type { GroupedHeartbeat, GroupedWorkerInfo } from "./liveness.js";
 export { createMicroBatcher, type MicroBatcher } from "./batcher.js";
 export {
   BudgetExceededError,
