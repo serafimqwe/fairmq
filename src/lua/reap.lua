@@ -6,8 +6,10 @@
 --- @arg maxAttempts
 --- @arg deadMax
 --- @arg deadMaxAgeMs
+--- @arg historyMinutes
 
 -- Returns how many expired leases were swept, or -1 when another worker holds `reaping`.
+historyMinutes = tonumber(ARG.historyMinutes)
 local max = tonumber(ARG.max)
 local guard = tonumber(ARG.guardMs)
 local maxAttempts = tonumber(ARG.maxAttempts)
@@ -24,7 +26,7 @@ for _, id in ipairs(expired) do
   if lastAttempt and tk and reachedHandler then
     ack(id, tk, ARG.ordered, 'dropped', now, dead)
   elseif retry(id, ARG.ordered, now, reachedHandler, now) == 1 then
-    count('reaped')
+    count('reaped', now)
   end
 end
 -- The age cap holds even when nothing is dropped: every reap interval trims a few.

@@ -49,6 +49,11 @@ export {
 } from "./groups.js";
 export type { GroupedHeartbeat, GroupedWorkerInfo } from "./liveness.js";
 export type {
+  GroupedHistoryBucket,
+  GroupedHistoryOptions,
+  GroupedHistoryRange,
+} from "./history.js";
+export type {
   GroupedRunStart,
   GroupedScheduleEvery,
   GroupedScheduleInfo,

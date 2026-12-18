@@ -234,6 +234,19 @@ describe("the queue on a cluster", () => {
     expect((await q.list("deferred")).items).toEqual([]);
   });
 
+  it("keeps the per-minute history in the queue's slot", async () => {
+    const q = queue({ leaseMs: 100, history: { retentionMinutes: 2 } });
+    await q.add({ id: "a", group: "g", sub: "s", payload: "" });
+    await q.add({ id: "b", group: "g", sub: "t", payload: "" });
+    const [a, b] = await q.claim(2);
+    expect(await q.ack("a", a?.token ?? "")).toBe(true);
+    expect(await q.fail("b", b?.token ?? "", 0, { countAttempt: true })).toBe(true);
+    const buckets = await q.history();
+    expect(buckets).toHaveLength(2);
+    const total = (k: "done" | "retried") => buckets.reduce((n, bucket) => n + bucket[k], 0);
+    expect([total("done"), total("retried")]).toEqual([1, 1]);
+  });
+
   it("keeps aliases in the queue's slot", async () => {
     const q = queue();
     await q.add({ id: "a", group: "g", sub: "s", payload: "" });

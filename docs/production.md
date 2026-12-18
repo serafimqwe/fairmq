@@ -62,6 +62,9 @@ for the worst backlog (a whole campaign enqueued at once) and leave headroom
 for the AOF rewrite fork, which can double the pages touched during the
 rewrite.
 
+The `history` option adds one 128-byte hash per minute with settles, ~1.1 MB
+per queue for the full 7 days.
+
 A large payload costs memory and network on every `claim`: store the id of
 the thing (the message, the contact) and read the rest from the database in
 the handler.
