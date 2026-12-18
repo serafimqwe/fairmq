@@ -7,6 +7,11 @@ using a new one) before the deploy.
 
 ## [0.1.0-beta.2](https://github.com/serafimqwe/fairqueue/compare/v0.1.0-beta.1...v0.1.0-beta.2) (2026-12-18)
 
+**keys**: the dead letter set (`dead`, `dead:<id>`) and pause (`paused`,
+`paused-all`) add keys in Valkey. Drain the queue (or use a new one) before
+deploying this version. Dropped items are now kept in the dead letter set by
+default (10,000 items, 7 days); `deadLetter: false` keeps the old behavior.
+
 
 ### Features
 
@@ -16,10 +21,10 @@ using a new one) before the deploy.
 * **bench:** driver interface, orchestrator and the fairqueue driver ([#37](https://github.com/serafimqwe/fairqueue/issues/37)) ([b9ced6d](https://github.com/serafimqwe/fairqueue/commit/b9ced6d5eef4710fba083f3da7a66c06a76d7ba1))
 * **bench:** GroupMQ driver ([#41](https://github.com/serafimqwe/fairqueue/issues/41)) ([7039d77](https://github.com/serafimqwe/fairqueue/commit/7039d77b7ca96d59c046d649f9576c1e347f4de9))
 * **bench:** workloads for fairness, memory, producer and steady latency ([#42](https://github.com/serafimqwe/fairqueue/issues/42)) ([dac39ee](https://github.com/serafimqwe/fairqueue/commit/dac39eee8de8447e514b35d813d3896cf2b7b961))
-* dead letter set for dropped items (list, retry, purge) ([#46](https://github.com/serafimqwe/fairqueue/issues/46)) ([d88ab7c](https://github.com/serafimqwe/fairqueue/commit/d88ab7c84c93a29cc5c8d810ad15a05896454ff9)), closes [#25](https://github.com/serafimqwe/fairqueue/issues/25)
+* **keys** dead letter set for dropped items (list, retry, purge) ([#46](https://github.com/serafimqwe/fairqueue/issues/46)) ([d88ab7c](https://github.com/serafimqwe/fairqueue/commit/d88ab7c84c93a29cc5c8d810ad15a05896454ff9)), closes [#25](https://github.com/serafimqwe/fairqueue/issues/25)
 * groupsWaiting(n), the groups waiting longest for their turn ([#31](https://github.com/serafimqwe/fairqueue/issues/31)) ([3d2bf09](https://github.com/serafimqwe/fairqueue/commit/3d2bf09a44a04da498d17d479f6f1a60c1853d86))
 * ioredis Cluster support ([#49](https://github.com/serafimqwe/fairqueue/issues/49)) ([0c69a67](https://github.com/serafimqwe/fairqueue/commit/0c69a6771110f3d6071a04528cf5fe931c671322))
-* pause and resume a group or the whole queue ([#48](https://github.com/serafimqwe/fairqueue/issues/48)) ([4d8a52b](https://github.com/serafimqwe/fairqueue/commit/4d8a52bc8f26aae8129730e4fff3174718fc6925))
+* **keys** pause and resume a group or the whole queue ([#48](https://github.com/serafimqwe/fairqueue/issues/48)) ([4d8a52b](https://github.com/serafimqwe/fairqueue/commit/4d8a52bc8f26aae8129730e4fff3174718fc6925))
 * queue.get(id) and list(state) to inspect queued items ([#34](https://github.com/serafimqwe/fairqueue/issues/34)) ([bdb629a](https://github.com/serafimqwe/fairqueue/commit/bdb629a34458857e86cf5edc67dabb2e3a8c05f6))
 * worker hooks onStart and onSettled, with wait time on Valkey's clock ([#33](https://github.com/serafimqwe/fairqueue/issues/33)) ([d00004b](https://github.com/serafimqwe/fairqueue/commit/d00004bc97fbfc12884865ca3d565737f06808b0)), closes [#14](https://github.com/serafimqwe/fairqueue/issues/14)
 * **worker:** group in every log line about an item ([#36](https://github.com/serafimqwe/fairqueue/issues/36)) ([988b7a9](https://github.com/serafimqwe/fairqueue/commit/988b7a9e6cfd3c52b2f3133f045154df79694817)), closes [#15](https://github.com/serafimqwe/fairqueue/issues/15)
