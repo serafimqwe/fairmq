@@ -353,6 +353,10 @@ attempt is its own span. A dropped item keeps it in the dead letter set, and
 `retryDropped` puts it back with it. `item.trace` gives the raw value to a
 handler that wants it.
 
+**Scheduled runs** have no producer, so they carry no `trace` and their
+span has no link. A run whose schedule was removed or replaced ends with
+`fairqueue.outcome: "skipped"` and no error status.
+
 **Finding the trace of a stuck or dropped item.** `queue.get(id)`,
 `queue.list(state)` and `queue.listDropped()` return `trace` too, when the
 item has one: its trace id is the second field of the `traceparent`.

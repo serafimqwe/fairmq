@@ -311,6 +311,31 @@ describe("traceHooks", () => {
     );
   });
 
+  it("traces a scheduled run with no link, and ends a skipped run without an error", async () => {
+    const q = queue();
+    const item = { group: "g", payload: "report" };
+    await produce(() => q.schedule("daily", { every: { ms: 50 }, item }).then(() => true));
+    let runs = 0;
+    const start = q.startScheduledRun.bind(q);
+    // The second run finds its schedule gone between the claim and the firing of its window.
+    q.startScheduledRun = async (run) => {
+      if (runs === 1) {
+        await q.unschedule("daily");
+      }
+      return start(run);
+    };
+    const run = work(q, async () => {
+      runs += 1;
+    });
+    await until(() => run.settled.length >= 2);
+    expect(run.settled.slice(0, 2).map((s) => s.outcome)).toEqual(["done", "skipped"]);
+    expect(run.settled[0]?.item.trace).toBeUndefined();
+    const spans = processSpans().slice(0, 2);
+    expect(spans.map((s) => s.links)).toEqual([[], []]);
+    expect(spans.map((s) => s.attributes["fairqueue.outcome"])).toEqual(["done", "skipped"]);
+    expect(spans.map((s) => s.status.code)).toEqual([SpanStatusCode.UNSET, SpanStatusCode.UNSET]);
+  });
+
   it("marks a lost lease as an error and leaves a handler it never saw start untouched", async () => {
     const q = queue();
     const tracing = traceHooks(q, { tracer });
