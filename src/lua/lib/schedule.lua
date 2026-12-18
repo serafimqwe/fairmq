@@ -7,15 +7,19 @@ local function unqueue(id)
   local g, s = unpack(redis.call('HMGET', key, 'g', 's'))
   if not g then return end
   local sk = subKey(g, s)
-  local wasHead = redis.call('LINDEX', sk, 0) == id
-  redis.call('LREM', sk, 1, id)
   redis.call('ZREM', P .. 'enq', id)
   redis.call('DEL', key)
-  if not wasHead then return end
-  local head = redis.call('LINDEX', sk, 0)
-  if head then
-    schedule(g, s, tonumber(redis.call('HGET', P .. 'item:' .. head, 'nb')) or 0)
-    return
+  if unholdLater(g, s, id) then
+    if redis.call('LLEN', sk) > 0 then return end
+  else
+    local wasHead = redis.call('LINDEX', sk, 0) == id
+    redis.call('LREM', sk, 1, id)
+    if not wasHead then return end
+    local head = redis.call('LINDEX', sk, 0)
+    if head then
+      schedule(g, s, tonumber(redis.call('HGET', P .. 'item:' .. head, 'nb')) or 0)
+      return
+    end
   end
   redis.call('ZREM', P .. 'subs:' .. g, s)
   if redis.call('ZCARD', P .. 'subs:' .. g) == 0 then redis.call('ZREM', P .. 'ready', g) end

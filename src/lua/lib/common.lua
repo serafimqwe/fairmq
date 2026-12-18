@@ -23,6 +23,11 @@ end
 -- In an unordered list while `later:<g>:<s>` is non-empty: `claim` checks that zset only on popping it.
 local LATER_MARK = '\0later'
 
+-- `later` indexes the subgroups with a `later:` zset, score = when `reap` should check them.
+local function laterMember(g, s)
+  return g .. '\0' .. s
+end
+
 -- `headScore`: the score of the group's first subgroup, nil when it has none.
 local function placeGroup(g, headScore, floor)
   if headScore == nil then
@@ -59,6 +64,26 @@ local function holdLater(g, s, id, at)
   local lk = laterKey(g, s)
   redis.call('ZADD', lk, at, id)
   if redis.call('ZCARD', lk) == 1 then redis.call('RPUSH', subKey(g, s), LATER_MARK) end
+  redis.call('ZADD', P .. 'later', 'LT', at, laterMember(g, s))
+end
+
+-- `first`: the subgroup's earliest deferred entry, or none; the caller handles the marker.
+local function trackLater(g, s, first)
+  if #first > 0 then
+    redis.call('ZADD', P .. 'later', first[2], laterMember(g, s))
+  else
+    redis.call('ZREM', P .. 'later', laterMember(g, s))
+  end
+end
+
+-- Unordered: takes `id` out of its subgroup's deferred items; false when it was not there.
+local function unholdLater(g, s, id)
+  local lk = laterKey(g, s)
+  if redis.call('ZREM', lk, id) == 0 then return false end
+  local first = redis.call('ZRANGE', lk, 0, 0, 'WITHSCORES')
+  trackLater(g, s, first)
+  if #first == 0 then redis.call('LREM', subKey(g, s), 1, LATER_MARK) end
+  return true
 end
 
 -- Unordered, `id` just pushed and `len` long: a lone item waits on its subgroup's score instead.

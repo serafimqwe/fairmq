@@ -92,6 +92,7 @@ describe("unordered queue with delays in a shared subgroup", () => {
     expect(ids(await q.claim(10))).toEqual(["ready"]);
     const got = await drain(q, 2, 2000);
     expect(got.map((i) => i.id)).toEqual(["d100", "d200"]);
+    expect(await redis.exists(`${q.prefix}later`, `${q.prefix}later:g:s`)).toBe(0);
   });
 
   it("claims many items with mixed delays in one subgroup, none before its time", async () => {
@@ -200,6 +201,91 @@ describe("unordered queue with delays in a shared subgroup", () => {
     expect(await q.claim(10)).toEqual([]);
     expect(await redis.exists(`${q.prefix}sub:g:s`)).toBe(0);
     expect(await redis.zcard(`${q.prefix}subs:g`)).toBe(0);
+  });
+});
+
+describe("unordered queue during a deploy with an older version", () => {
+  it("gets back deferred items whose marker an older claim dropped, on the next reap", async () => {
+    const q = queue();
+    await add(q, "ready");
+    await add(q, "later", "s", 100);
+    // An older claim pops the marker as a vanished item; the list then empties and the subgroup leaves.
+    expect(await redis.lrem(`${q.prefix}sub:g:s`, 1, "\0later")).toBe(1);
+    expect(ids(await q.claim(10))).toEqual(["ready"]);
+    expect(await redis.zcard(`${q.prefix}subs:g`)).toBe(0);
+    await sleep(150);
+    expect(await q.claim(10)).toEqual([]);
+    await q.reap();
+    const [later] = await q.claim(10);
+    expect(later.id).toBe("later");
+    expect(later.claimedAt).toBeGreaterThanOrEqual(later.readyAt);
+    await q.ack(later.id, later.token);
+    expect(await q.claim(10)).toEqual([]);
+    expect(
+      await redis.exists(`${q.prefix}later`, `${q.prefix}later:g:s`, `${q.prefix}sub:g:s`),
+    ).toBe(0);
+  });
+
+  it("repairs a subgroup that kept its marker but lost its score", async () => {
+    const q = queue();
+    await add(q, "ready");
+    await add(q, "later", "s", 100);
+    await redis.zrem(`${q.prefix}subs:g`, "s");
+    await redis.zrem(`${q.prefix}ready`, "g");
+    await sleep(150);
+    await q.reap();
+    expect(ids(await q.claim(10))).toEqual(["later", "ready"]);
+  });
+
+  it("leaves a healthy subgroup as it is and checks it again later", async () => {
+    const q = queue();
+    await add(q, "ready");
+    await add(q, "later", "s", 60_000);
+    const index = `${q.prefix}later`;
+    const due = Number(await redis.zscore(index, "g\0s"));
+    // Due in the index, though not yet in its zset: reap finds nothing to repair.
+    await redis.zadd(index, 0, "g\0s");
+    await q.reap();
+    expect(Number(await redis.zscore(index, "g\0s"))).toBe(due);
+    expect(ids(await q.claim(10))).toEqual(["ready"]);
+    expect(await q.claim(10)).toEqual([]);
+  });
+
+  it("drops an index entry whose deferred items are gone", async () => {
+    const q = queue();
+    await add(q, "ready");
+    await add(q, "later", "s", 60_000);
+    await redis.del(`${q.prefix}later:g:s`);
+    await redis.zadd(`${q.prefix}later`, 0, "g\0s");
+    await q.reap();
+    expect(await redis.exists(`${q.prefix}later`)).toBe(0);
+  });
+
+  it("removes a replaced schedule's run deferred in a shared subgroup", async () => {
+    const q = queue();
+    await add(q, "ready");
+    const item = { group: "g", sub: "s", payload: "tick" };
+    await q.schedule("tick", { every: { ms: 60_000 }, item });
+    expect(await redis.zcard(`${q.prefix}later:g:s`)).toBe(1);
+    await q.schedule("tick", { every: { ms: 120_000 }, item });
+    expect(await redis.zcard(`${q.prefix}later:g:s`)).toBe(1);
+    await q.unschedule("tick");
+    expect(await redis.exists(`${q.prefix}later`, `${q.prefix}later:g:s`)).toBe(0);
+    expect(await redis.lrange(`${q.prefix}sub:g:s`, 0, -1)).toEqual(["ready"]);
+    expect(ids(await q.claim(10))).toEqual(["ready"]);
+    expect(await redis.zcard(`${q.prefix}subs:g`)).toBe(0);
+  });
+
+  it("removes a schedule's deferred run that was the subgroup's last entry", async () => {
+    const q = queue();
+    await add(q, "ready");
+    const item = { group: "g", sub: "s", payload: "tick" };
+    await q.schedule("tick", { every: { ms: 60_000 }, item });
+    expect(ids(await q.claim(10))).toEqual(["ready"]);
+    await q.unschedule("tick");
+    expect(await redis.exists(`${q.prefix}sub:g:s`, `${q.prefix}later:g:s`)).toBe(0);
+    expect(await redis.zcard(`${q.prefix}subs:g`)).toBe(0);
+    expect(await redis.zcard(`${q.prefix}ready`)).toBe(0);
   });
 });
 

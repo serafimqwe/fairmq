@@ -36,6 +36,10 @@ without the prefix:
 - `later:<g>:<s>` zset of an unordered subgroup's items not yet due, score
   = ready at. While it exists, `sub:<g>:<s>` holds one marker (`\0later`)
   in place of those items; `claim` reads the zset only when it pops the marker
+- `later` zset indexing those subgroups, member `<g>\0<s>`, score = when to
+  check it (its earliest deferred item). `reap` checks at most 100 due entries
+  per run and gives back the marker and the score a version without `later:`
+  dropped, so a rolling deploy delays those items by one reap interval at most
 - `subs:<g>` zset of the group's subgroups with work, score = ready at
 - `ready` zset of groups, score = when the group can be served; a
   paused group scores at its pause's end, or is absent when the pause

@@ -13,7 +13,9 @@ local function promoteDue(g, s, sk, now)
       redis.call('LPUSH', sk, due[i])
     end
   end
-  if redis.call('ZCARD', lk) > 0 then redis.call('RPUSH', sk, LATER_MARK) end
+  local first = redis.call('ZRANGE', lk, 0, 0, 'WITHSCORES')
+  if #first > 0 then redis.call('RPUSH', sk, LATER_MARK) end
+  trackLater(g, s, first)
 end
 
 -- After a turn that served nothing: with only the marker left, the subgroup waits for its first item.
@@ -24,6 +26,7 @@ local function rescoreHeld(g, s, sk, subsKey)
   elseif len == 1 and redis.call('LINDEX', sk, 0) == LATER_MARK then
     local first = redis.call('ZRANGE', laterKey(g, s), 0, 0, 'WITHSCORES')
     if #first == 0 then
+      trackLater(g, s, first)
       redis.call('DEL', sk)
       redis.call('ZREM', subsKey, s)
     else
