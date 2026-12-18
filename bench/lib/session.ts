@@ -296,7 +296,8 @@ async function runOnce(
 
 /** Fairness rule 1: nothing a previous run left (keys, scripts, counters) reaches the next one. */
 async function freshState(admin: Redis): Promise<void> {
-  await admin.flushall();
+  // SYNC: Valkey flushes in the background by default and Redis doesn't; the memory must be free now.
+  await admin.flushall("SYNC");
   await admin.script("FLUSH");
   await admin.config("RESETSTAT");
 }

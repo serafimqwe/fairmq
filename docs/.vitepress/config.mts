@@ -84,6 +84,7 @@ export default defineConfig({
         items: [
           { text: "Overview", link: "/overview" },
           { text: "Going to production", link: "/production" },
+          { text: "Metrics reference", link: "/metrics" },
           { text: "Where to host Valkey", link: "/hosting" },
           { text: "For coding agents", link: "/agents" },
         ],

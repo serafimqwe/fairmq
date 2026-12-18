@@ -7,8 +7,9 @@ import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import type { Redis } from "ioredis";
 import type { Calibration } from "./calibration.js";
-import { parseInfo } from "./metrics.js";
 import type { Pinning } from "./pinning.js";
+import { serverInfo } from "./servers.js";
+import type { ServerInfo, ServerSpec } from "./servers.js";
 
 const CHECK_SCRIPT = new URL("../env/check.sh", import.meta.url).pathname;
 
@@ -67,14 +68,6 @@ export interface CheckedMachine {
   report: Json;
 }
 
-export interface ValkeyInfo {
-  version: string | null;
-  maxmemory: string | null;
-  maxmemoryPolicy: string | null;
-  save: string | null;
-  appendonly: string | null;
-}
-
 export interface SessionArgs {
   rounds: number;
   scale: number;
@@ -119,34 +112,22 @@ function machineFromCheck(): CheckedMachine | null {
   }
 }
 
-export async function valkeyInfo(admin: Redis): Promise<ValkeyInfo> {
-  const server = parseInfo(await admin.info("server"));
-  const config = async (name: string) =>
-    ((await admin.config("GET", name)) as Array<string>)[1] ?? null;
-  return {
-    version: server.get("valkey_version") ?? server.get("redis_version") ?? null,
-    maxmemory: await config("maxmemory"),
-    maxmemoryPolicy: await config("maxmemory-policy"),
-    save: await config("save"),
-    appendonly: await config("appendonly"),
-  };
-}
-
 export interface SessionEnv {
   startedAt: string;
   git: GitInfo;
   node: string;
   machine: BestEffortMachine | CheckedMachine;
-  valkey: ValkeyInfo;
+  server: ServerInfo;
   pinning: Pinning;
   drivers: Record<string, string>;
-  /** `valkey-benchmark` on this machine before the first workload; see `lib/calibration.ts`. */
+  /** The server's own benchmark tool on this machine before the first workload; see `lib/calibration.ts`. */
   calibration: Calibration;
   args: SessionArgs;
 }
 
 export async function sessionEnv(opts: {
   admin: Redis;
+  server: ServerSpec;
   git: GitInfo;
   pinning: Pinning;
   drivers: Record<string, string>;
@@ -158,7 +139,7 @@ export async function sessionEnv(opts: {
     git: opts.git,
     node: process.version,
     machine: machineFromCheck() ?? machine(),
-    valkey: await valkeyInfo(opts.admin),
+    server: await serverInfo(opts.admin, opts.server),
     pinning: opts.pinning,
     drivers: opts.drivers,
     calibration: opts.calibration,

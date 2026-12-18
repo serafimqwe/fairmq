@@ -1,6 +1,6 @@
 {
   "name": "@jacksonserafim/fairqueue",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "Grouped job queue on Valkey/Redis: fair rotation between groups, ordering per subgroup, and a per-group rate limit at admission.",
   "keywords": [
     "fair-queue",
@@ -23,6 +23,7 @@
     "src",
     "docs/production.md",
     "docs/hosting.md",
+    "docs/metrics.md",
     "AGENTS.md",
     "CHANGELOG.md"
   ],
@@ -31,6 +32,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./otel": {
+      "types": "./dist/otel.d.ts",
+      "default": "./dist/otel.js"
     }
   },
   "publishConfig": {
@@ -45,6 +50,7 @@
     "prepack": "pnpm build",
     "example": "tsx",
     "bench": "pnpm --filter fairqueue-bench bench",
+    "bench:servers": "pnpm --filter fairqueue-bench servers",
     "lua": "tsx tools/build-lua.ts",
     "lua:check": "tsx tools/build-lua.ts --check",
     "docs:dev": "pnpm --filter fairqueue-docs dev",
@@ -60,6 +66,8 @@
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.3.0",
     "@johnnymorganz/stylua-bin": "^2.7.0",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/sdk-metrics": "3.1.2",
     "@types/luaparse": "^0.2.13",
     "@types/node": "^25.5.0",
     "@vitest/coverage-v8": "4.1.12",
@@ -74,7 +82,13 @@
     "vitest": "^4.1.0"
   },
   "peerDependencies": {
+    "@opentelemetry/api": "^1.7.0",
     "ioredis": "^5.10.0"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=22"

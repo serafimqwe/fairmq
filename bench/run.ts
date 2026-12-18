@@ -1,8 +1,8 @@
 /**
  * Runs a benchmark session: every driver on every workload, in interleaved rounds, and writes
  * `results/<date>-<sha>/` (env.json, one JSON per run, summary.md). See README.md.
- *   pnpm bench [--drivers a,b] [--workloads a,b] [--rounds 5] [--scale 1] [--full] [--out dir]
- *              [--skip-calibration] [--force] [--update-baseline] [--valkey-container name]
+ *   pnpm bench [--server valkey8] [--drivers a,b] [--workloads a,b] [--rounds 5] [--scale 1] [--full]
+ *              [--out dir] [--skip-calibration] [--force] [--update-baseline] [--valkey-container name]
  *              [--sweep-workers 1,2,4,8]
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -22,8 +22,16 @@ import {
 import type { Calibration, CalibrationSource } from "./lib/calibration.js";
 import { ceilingMarkdown, parseSweep, sweepWorkers } from "./lib/ceiling.js";
 import type { Ceiling } from "./lib/ceiling.js";
-import { gitInfo, sessionEnv, valkeyInfo } from "./lib/env.js";
+import { gitInfo, sessionEnv } from "./lib/env.js";
+import { parseInfo } from "./lib/metrics.js";
 import { pin, pinningFromEnv } from "./lib/pinning.js";
+import {
+  DEFAULT_SERVER,
+  displayName,
+  identify,
+  loadServer,
+  serverMismatch,
+} from "./lib/servers.js";
 import { runSession } from "./lib/session.js";
 import type { RunResult } from "./lib/session.js";
 import { summaryMarkdown } from "./lib/summary.js";
@@ -31,6 +39,7 @@ import { fullWorkload, loadWorkloads } from "./lib/workload.js";
 
 const { values } = parseArgs({
   options: {
+    server: { type: "string", default: process.env.BENCH_SERVER || DEFAULT_SERVER },
     drivers: { type: "string", default: DRIVER_NAMES.join(",") },
     workloads: { type: "string" },
     rounds: { type: "string", default: "5" },
@@ -72,11 +81,19 @@ if (
   throw new Error("--sweep-workers needs one driver and one workload that has workers");
 }
 
+const server = loadServer(values.server);
 const git = gitInfo();
 const admin = new Redis(values.url);
+const running = identify(parseInfo(await admin.info("server")));
+const mismatch = serverMismatch(server, running);
+if (mismatch) {
+  throw new Error(
+    `${values.url}: ${mismatch}; start it from servers/${server.name}.env or pass --server`,
+  );
+}
 const policy = (await admin.config("GET", "maxmemory-policy")) as Array<string>;
 if (policy[1] !== "noeviction") {
-  throw new Error(`Valkey maxmemory-policy is ${policy[1]}; the benchmark needs noeviction`);
+  throw new Error(`the server's maxmemory-policy is ${policy[1]}; the benchmark needs noeviction`);
 }
 // Before the result folder exists, so a session stopped by calibration leaves nothing behind.
 const calibration = await runCalibration();
@@ -97,6 +114,7 @@ if (pinning.orchestrator) {
 
 const env = await sessionEnv({
   admin,
+  server,
   git,
   pinning,
   drivers: Object.fromEntries(drivers.map((d) => [d.name, d.version])),
@@ -112,7 +130,7 @@ const env = await sessionEnv({
 });
 const writeEnv = () => writeFileSync(path.join(outDir, "env.json"), json(env));
 writeEnv();
-console.log(`session → ${outDir}`);
+console.log(`session on ${server.name} (${displayName(env.server)}) → ${outDir}`);
 
 const ctx = { url: values.url, admin, scale, workerCpus: pinning.workers ?? undefined };
 const onResult = (result: RunResult) => {
@@ -155,7 +173,7 @@ const summary = summaryMarkdown(results) + (ceiling ? `\n${ceilingMarkdown(ceili
 const uncalibrated = calibration.status === "uncalibrated" ? " (uncalibrated)" : "";
 writeFileSync(
   path.join(outDir, "summary.md"),
-  `# Session ${path.basename(outDir)}${uncalibrated}\n${calibrationMarkdown(calibration)}\n## Results\n${summary}\n`,
+  `# Session ${path.basename(outDir)}${uncalibrated}\n\n${serverLine()}\n${calibrationMarkdown(calibration)}\n## Results\n${summary}\n`,
 );
 console.log(summary);
 admin.disconnect();
@@ -175,28 +193,31 @@ async function runCalibration(): Promise<Calibration> {
     source = { container };
   } else {
     throw new Error(
-      `can't find the Valkey container behind ${values.url} to run valkey-benchmark in: pass the container name in --valkey-container, or --skip-calibration`,
+      `can't find the server's container behind ${values.url} to run ${server.benchmark} in: pass the container name in --valkey-container, or --skip-calibration`,
     );
   }
   await admin.flushall();
   const machine = machineName();
-  const result = calibrate({ source, machine, baselines: readBaselines() });
+  const result = calibrate({ source, machine, server, baselines: readBaselines() });
   await admin.flushall();
-  console.log(`calibration (${machine}): SET ${result.set} ops/s, GET ${result.get} ops/s`);
+  console.log(
+    `calibration (${machine}, ${server.name}): SET ${result.set} ops/s, GET ${result.get} ops/s`,
+  );
   if (values["update-baseline"]) {
-    const valkey = (await valkeyInfo(admin)).version;
-    writeBaseline(machine, {
+    writeBaseline(machine, server.name, {
       set: result.set,
       get: result.get,
       recordedAt: new Date().toISOString(),
-      valkey,
+      version: running.version,
     });
-    console.log(`baseline for "${machine}" written to calibration-baseline.json`);
+    console.log(`baseline for "${machine}" on ${server.name} written to calibration-baseline.json`);
     admin.disconnect();
     process.exit(0);
   }
   if (result.status === "no-baseline") {
-    console.log(`no calibration baseline for "${machine}"; --update-baseline records one`);
+    console.log(
+      `no calibration baseline for "${machine}" on ${server.name}; --update-baseline records one`,
+    );
   }
   if (result.status === "uncalibrated") {
     if (!values.force) {
@@ -209,6 +230,16 @@ async function runCalibration(): Promise<Calibration> {
     );
   }
   return result;
+}
+
+function serverLine(): string {
+  const s = env.server;
+  const modules = s.modules.length > 0 ? `, modules ${s.modules.join(", ")}` : "";
+  return [
+    `Server \`${s.name}\`: ${displayName(s)}, \`${s.image}\`.`,
+    `maxmemory ${s.maxmemory}, policy ${s.maxmemoryPolicy}, save "${s.save}", appendonly ${s.appendonly},`,
+    `hz ${s.hz}, io-threads ${s.ioThreads}${modules}.`,
+  ].join(" ");
 }
 
 function json(value: unknown): string {

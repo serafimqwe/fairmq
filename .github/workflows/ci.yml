@@ -30,7 +30,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm build
-      - run: npm audit signatures
+      # The attestation check fails now and then on a random package (#59); a bad package fails every try.
+      - name: npm audit signatures
+        run: |
+          for attempt in 1 2 3; do
+            npm audit signatures && exit 0
+            echo "attempt $attempt failed"
+            sleep 10
+          done
+          exit 1
 
   lint:
     name: lint and format
