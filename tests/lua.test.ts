@@ -42,6 +42,10 @@ describe("lua build", () => {
       "gqGroupStats",
       "gqWorkers",
       "gqRemoveWorker",
+      "gqSchedule",
+      "gqUnschedule",
+      "gqStartRun",
+      "gqListSchedules",
     ];
     expect(
       Object.values(SCRIPTS)

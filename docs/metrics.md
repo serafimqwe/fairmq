@@ -60,20 +60,21 @@ Every name is under `fairqueue.*`. A **stable** instrument keeps its name,
 unit and attributes within a major version; renaming one is a breaking
 change. An **experimental** one may still change in a minor version.
 
-| Instrument                      | Type              | Unit       | Attributes                                | Stability    | Exported by     |
-| ------------------------------- | ----------------- | ---------- | ----------------------------------------- | ------------ | --------------- |
-| `fairqueue.queue.items`         | ObservableGauge   | `{item}`   | `queue`, `state`                          | stable       | the one process |
-| `fairqueue.queue.groups`        | ObservableGauge   | `{group}`  | `queue`                                   | stable       | the one process |
-| `fairqueue.queue.oldest_wait`   | ObservableGauge   | `s`        | `queue`                                   | stable       | the one process |
-| `fairqueue.queue.groups.paused` | ObservableGauge   | `{group}`  | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.paused`        | ObservableGauge   | (none)     | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.dead_letters`  | ObservableGauge   | `{item}`   | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.workers`       | ObservableGauge   | `{worker}` | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.items.settled` | ObservableCounter | `{item}`   | `queue`, `outcome`                        | stable       | the one process |
-| `fairqueue.group.turn_wait`     | ObservableGauge   | `s`        | `queue`, `state`, `rank` or `group_label` | experimental | the one process |
-| `fairqueue.item.wait`           | Histogram         | `s`        | `queue`, `group_label`?                   | stable       | every worker    |
-| `fairqueue.item.duration`       | Histogram         | `s`        | `queue`, `outcome`, `group_label`?        | stable       | every worker    |
-| `fairqueue.worker.slots`        | ObservableGauge   | `{slot}`   | `queue`, `state`                          | experimental | every worker    |
+| Instrument                      | Type              | Unit         | Attributes                                | Stability    | Exported by     |
+| ------------------------------- | ----------------- | ------------ | ----------------------------------------- | ------------ | --------------- |
+| `fairqueue.queue.items`         | ObservableGauge   | `{item}`     | `queue`, `state`                          | stable       | the one process |
+| `fairqueue.queue.groups`        | ObservableGauge   | `{group}`    | `queue`                                   | stable       | the one process |
+| `fairqueue.queue.oldest_wait`   | ObservableGauge   | `s`          | `queue`                                   | stable       | the one process |
+| `fairqueue.queue.groups.paused` | ObservableGauge   | `{group}`    | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.paused`        | ObservableGauge   | (none)       | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.dead_letters`  | ObservableGauge   | `{item}`     | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.workers`       | ObservableGauge   | `{worker}`   | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.schedules`     | ObservableGauge   | `{schedule}` | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.items.settled` | ObservableCounter | `{item}`     | `queue`, `outcome`                        | stable       | the one process |
+| `fairqueue.group.turn_wait`     | ObservableGauge   | `s`          | `queue`, `state`, `rank` or `group_label` | experimental | the one process |
+| `fairqueue.item.wait`           | Histogram         | `s`          | `queue`, `group_label`?                   | stable       | every worker    |
+| `fairqueue.item.duration`       | Histogram         | `s`          | `queue`, `outcome`, `group_label`?        | stable       | every worker    |
+| `fairqueue.worker.slots`        | ObservableGauge   | `{slot}`     | `queue`, `state`                          | experimental | every worker    |
 
 `queue` is the queue's `name`. `group_label` is present only when
 `groupLabel` returns a value. The pause, dead letter and worker gauges are
@@ -117,6 +118,12 @@ three renewal intervals (`max(3 s, ~leaseMs)`). A worker that stops leaves
 at once; one that is killed leaves about one lease later. Workers on a
 version without heartbeats are not counted. `queue.workers()` lists them
 with host, pid, concurrency and load.
+
+### `fairqueue.queue.schedules`
+
+Schedules set with `queue.schedule`, from `stats().schedules` (O(1)). Each
+has one run in the queue, counted in `fairqueue.queue.items` like any item.
+`queue.listSchedules()` lists them with their next and last run.
 
 ### `fairqueue.queue.items.settled`
 
@@ -185,8 +192,9 @@ handler starts.
 ### `fairqueue.item.duration`
 
 Per handler run, how long the handler took, from `onSettled.runMs`.
-`outcome`: `done`, `retried`, `deferred`, `dropped` or `lost` (the lease
-passed to another worker, or Valkey failed the bookkeeping).
+`outcome`: `done`, `retried`, `deferred`, `dropped`, `lost` (the lease
+passed to another worker, or Valkey failed the bookkeeping) or `skipped` (a
+schedule's run whose schedule was removed or replaced; the handler did not run).
 
 Both histograms advise bucket bounds from 5 ms to 10 min (`0.005, 0.01,
 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600`); a View

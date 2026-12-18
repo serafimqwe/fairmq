@@ -33,9 +33,16 @@ export interface GroupedStartEvent {
 
 /**
  * How an item left the handler: `done` left the queue; `dropped` went to the dead letter set;
- * `retried` (attempt counted) and `deferred` went back; `lost`: another worker or the reaper has it.
+ * `retried` (attempt counted) and `deferred` went back; `lost`: another worker or the reaper has it;
+ * `skipped`: a schedule's run whose schedule was removed or replaced; the handler did not run.
  */
-export type GroupedSettledOutcome = "done" | "retried" | "deferred" | "dropped" | "lost";
+export type GroupedSettledOutcome =
+  | "done"
+  | "retried"
+  | "deferred"
+  | "dropped"
+  | "lost"
+  | "skipped";
 
 /** What `onSettled` receives, once per handler run, after the item's bookkeeping. */
 export interface GroupedSettledEvent {
@@ -150,6 +157,7 @@ export interface GroupedWorker {
 const UNLIST_TIMEOUT_MS = 2000;
 
 const CLUSTER_RETRY_MS = 100;
+const SCHEDULE_RETRY_MS = 5000;
 
 export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   const { queue, log, blocking } = opts;
@@ -383,6 +391,26 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     log.warn({ err: error, itemId: item.id, group: item.group }, `grouped ${name} hook failed`);
   }
 
+  // A run fires its window before the handler; until then `reap` keeps it, so a failure here only defers.
+  async function startScheduled(item: GroupedItem): Promise<Settled | null> {
+    try {
+      const start = await queue.startScheduledRun(item);
+      if (start === "run") {
+        return null;
+      }
+      if (start === "lost") {
+        lost(item);
+      }
+      return { outcome: start, next: [] };
+    } catch (error) {
+      log.error(
+        { err: error, itemId: item.id, group: item.group },
+        "grouped schedule run could not start; deferred",
+      );
+      return settleFailure(item, new GroupedDefer(SCHEDULE_RETRY_MS));
+    }
+  }
+
   async function run(item: GroupedItem): Promise<{ error: unknown } | null> {
     try {
       await opts.handler(item);
@@ -402,9 +430,14 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       let failure: { error: unknown } | null = null;
       let settled: Settled = { outcome: "lost", next: [] };
       try {
-        failure = await run(item);
-        runMs = performance.now() - startedAt;
-        settled = failure ? await settleFailure(item, failure.error) : await finish(item, "done");
+        const unstarted = item.schedule === undefined ? null : await startScheduled(item);
+        if (unstarted !== null) {
+          settled = unstarted;
+        } else {
+          failure = await run(item);
+          runMs = performance.now() - startedAt;
+          settled = failure ? await settleFailure(item, failure.error) : await finish(item, "done");
+        }
       } catch (error) {
         log.error(
           { err: error, itemId: item.id, group: item.group },

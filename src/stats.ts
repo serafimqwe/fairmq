@@ -29,6 +29,8 @@ export interface GroupedQueueStats {
   pausedAll: boolean;
   /** Workers with a heartbeat within their staleness window, as `workers()` lists them. */
   workers: number;
+  /** Schedules set with `schedule`. */
+  schedules: number;
 }
 
 export function toStats(flat: ReadonlyArray<number>): GroupedQueueStats {
@@ -51,5 +53,6 @@ export function toStats(flat: ReadonlyArray<number>): GroupedQueueStats {
     paused: at(12),
     pausedAll: at(13) === 1,
     workers: at(14),
+    schedules: at(15),
   };
 }

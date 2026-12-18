@@ -71,6 +71,7 @@
     "@types/luaparse": "^0.2.13",
     "@types/node": "^25.5.0",
     "@vitest/coverage-v8": "4.1.12",
+    "cron-parser": "5.10.7",
     "ioredis": "5.10.1",
     "luaparse": "^0.3.1",
     "oxfmt": "^0.83.0",
@@ -83,10 +84,14 @@
   },
   "peerDependencies": {
     "@opentelemetry/api": "^1.7.0",
+    "cron-parser": "^5.0.0",
     "ioredis": "^5.10.0"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
+      "optional": true
+    },
+    "cron-parser": {
       "optional": true
     }
   },
