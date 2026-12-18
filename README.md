@@ -292,7 +292,9 @@ adapter)` runs several sets.
 **OpenTelemetry:** `@jacksonserafim/fairqueue/otel` exports all of the above
 as `fairqueue.*` instruments, with `@opentelemetry/api` as an optional peer
 dependency. `instrumentQueue(queue, { meter })` runs in one process per queue
-(the queue-wide numbers and the groups waiting longest);
+(the queue-wide numbers, pauses and dead letters, and the groups waiting
+longest, by rank; their names are opt-in through `groupLabel`, at one series
+per group that enters the top N);
 `workerMetrics(queue, { meter, concurrency })` gives every worker hooks for
 item wait, duration and slots. The [metrics reference](docs/metrics.md) lists
 every instrument, its stability and the alerts in PromQL. No dashboards ship.

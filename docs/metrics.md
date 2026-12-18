@@ -23,8 +23,11 @@ import { instrumentQueue, workerMetrics } from "@jacksonserafim/fairqueue/otel";
 
 const meter = metrics.getMeter("my-service");
 
+// A bounded label for a group: a tier, a region, an allowlisted tenant.
+const groupLabel = (group: string) => (vipTenants.has(group) ? group : undefined);
+
 // In exactly ONE process per queue (a dedicated one, or the leader).
-instrumentQueue(queue, { meter, groupsWaiting: 10, log });
+instrumentQueue(queue, { meter, groupsWaiting: 10, groupLabel, log });
 
 // In every worker.
 startGroupedWorker({
@@ -57,19 +60,23 @@ Every name is under `fairqueue.*`. A **stable** instrument keeps its name,
 unit and attributes within a major version; renaming one is a breaking
 change. An **experimental** one may still change in a minor version.
 
-| Instrument                      | Type              | Unit      | Attributes                         | Stability    | Exported by     |
-| ------------------------------- | ----------------- | --------- | ---------------------------------- | ------------ | --------------- |
-| `fairqueue.queue.items`         | ObservableGauge   | `{item}`  | `queue`, `state`                   | stable       | the one process |
-| `fairqueue.queue.groups`        | ObservableGauge   | `{group}` | `queue`                            | stable       | the one process |
-| `fairqueue.queue.oldest_wait`   | ObservableGauge   | `s`       | `queue`                            | stable       | the one process |
-| `fairqueue.queue.items.settled` | ObservableCounter | `{item}`  | `queue`, `outcome`                 | stable       | the one process |
-| `fairqueue.group.turn_wait`     | ObservableGauge   | `s`       | `queue`, `group`, `state`          | experimental | the one process |
-| `fairqueue.item.wait`           | Histogram         | `s`       | `queue`, `group_label`?            | stable       | every worker    |
-| `fairqueue.item.duration`       | Histogram         | `s`       | `queue`, `outcome`, `group_label`? | stable       | every worker    |
-| `fairqueue.worker.slots`        | ObservableGauge   | `{slot}`  | `queue`, `state`                   | experimental | every worker    |
+| Instrument                      | Type              | Unit      | Attributes                                | Stability    | Exported by     |
+| ------------------------------- | ----------------- | --------- | ----------------------------------------- | ------------ | --------------- |
+| `fairqueue.queue.items`         | ObservableGauge   | `{item}`  | `queue`, `state`                          | stable       | the one process |
+| `fairqueue.queue.groups`        | ObservableGauge   | `{group}` | `queue`                                   | stable       | the one process |
+| `fairqueue.queue.oldest_wait`   | ObservableGauge   | `s`       | `queue`                                   | stable       | the one process |
+| `fairqueue.queue.groups.paused` | ObservableGauge   | `{group}` | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.paused`        | ObservableGauge   | (none)    | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.dead_letters`  | ObservableGauge   | `{item}`  | `queue`                                   | experimental | the one process |
+| `fairqueue.queue.items.settled` | ObservableCounter | `{item}`  | `queue`, `outcome`                        | stable       | the one process |
+| `fairqueue.group.turn_wait`     | ObservableGauge   | `s`       | `queue`, `state`, `rank` or `group_label` | experimental | the one process |
+| `fairqueue.item.wait`           | Histogram         | `s`       | `queue`, `group_label`?                   | stable       | every worker    |
+| `fairqueue.item.duration`       | Histogram         | `s`       | `queue`, `outcome`, `group_label`?        | stable       | every worker    |
+| `fairqueue.worker.slots`        | ObservableGauge   | `{slot}`  | `queue`, `state`                          | experimental | every worker    |
 
 `queue` is the queue's `name`. `group_label` is present only when
-`groupLabel` returns a value.
+`groupLabel` returns a value. The pause and dead letter gauges are
+experimental because `pause` and the dead letter set are new.
 
 ### `fairqueue.queue.items`
 
@@ -86,6 +93,22 @@ Groups with work in the queue, from `stats().groups`.
 How long the oldest ready item has waited, in seconds: the queue's lag,
 from `stats().oldestAwaitingMs`. 0 when nothing is ready.
 
+### `fairqueue.queue.groups.paused`
+
+Groups paused now by `pause`, with or without work, from `stats().paused`.
+
+### `fairqueue.queue.paused`
+
+`1` while `pauseAll` is in effect, `0` otherwise, from `stats().pausedAll`.
+A paused group's items keep aging, so put both pause gauges next to the
+lag alert: they say why it fired.
+
+### `fairqueue.queue.dead_letters`
+
+Dropped items kept in the dead letter set now, from `stats().deadLetters`.
+A gauge, not a counter: `retryDropped`, `purgeDropped` and the caps remove
+items. The drop rate is `items.settled{outcome="dropped"}`.
+
 ### `fairqueue.queue.items.settled`
 
 Items settled since the queue's keys were created, from `stats().counters`:
@@ -101,19 +124,39 @@ reset only when the queue's keys are deleted.
 The `n` groups waiting longest for their turn, from `groupsWaiting(n)`.
 `state: "ready"`: the group has an item due and waits for a worker; the
 value is how long. `state: "rate-limited"`: the group waits for its
-bucket's next token; the value is the time until that token. A group with
-everything in flight, or with only deferred items, is not waiting for a
-turn and is not reported.
+bucket's next token; the value is the time until that token. `state:
+"paused"`: the group is held by `pause(group, untilMs)`; the value is the
+time until it resumes. A group paused with no end (`waitingMs: -1`) has no
+time to report and is left out: `fairqueue.queue.groups.paused` counts it.
+A group with everything in flight, or with only deferred items, is not
+waiting for a turn and is not reported.
 
-**Cardinality.** Only the top `n` groups carry the `group` attribute
-(`groupsWaiting`, default 10, `0` turns the instrument off). The top changes
-over time, and a cumulative SDK (the Prometheus exporter, the OTLP default)
-keeps exporting every series it has seen until the process restarts: a
-group that leaves the top reports `0`, not its last wait, but its series
-stays. Over a long-lived process the number of series is the number of
-distinct groups that have ever been in the top `n`, times their states.
-Lower `n` when that is too many; raise it when the groups behind fall
-outside it.
+**By rank, by default.** Each series is a position in the list, not a
+group: `rank` is `1` for the group waiting longest, up to `n`, in the
+order of `groupsWaiting` (ready groups first, then rate-limited, then
+paused). The group behind a rank changes from one collection to the next;
+the series stays. So the number of series is at most `n` per `state`
+however many groups the queue has. `groupsWaiting` (default 10, `0` turns
+the instrument off) sets `n`.
+
+**Names, opt in.** `groupLabel(group)` reports a group under
+`group_label` instead of its rank; returning `undefined` keeps the rank.
+When several groups of the top `n` share a label, the series reports the
+longest wait among them. `groupLabel: (group) => group` exports the real
+names. A bounded function fits `workerMetrics` too, so both name groups
+the same way; don't pass the identity there, where every group would be a
+series in every histogram bucket.
+
+The trade-off: rank alone says how bad the top `n` waits are (an alert on
+`rank="1"` is the worst group's wait), but not who. Names say who, at the
+cost of one series per group that ever enters the top `n`. A cumulative
+SDK (the Prometheus exporter, the OTLP default) keeps exporting every
+series it has seen until the process restarts; a rank or a label that
+leaves the top reports `0`, not its last wait, but the series stays. Over a
+long-lived process, named series add up to every distinct group that has
+been in the top `n`, times its states. Name only a bounded set (an
+allowlist, a tier), or use `queue.groupsWaiting(n)` by hand when an alert
+fires to see who is behind.
 
 ### `fairqueue.item.wait`
 
@@ -155,6 +198,9 @@ into underscores, append the unit (`s` → `_seconds`; annotations such as
 | `fairqueue.queue.items`         | `fairqueue_queue_items`                              |
 | `fairqueue.queue.groups`        | `fairqueue_queue_groups`                             |
 | `fairqueue.queue.oldest_wait`   | `fairqueue_queue_oldest_wait_seconds`                |
+| `fairqueue.queue.groups.paused` | `fairqueue_queue_groups_paused`                      |
+| `fairqueue.queue.paused`        | `fairqueue_queue_paused`                             |
+| `fairqueue.queue.dead_letters`  | `fairqueue_queue_dead_letters`                       |
 | `fairqueue.queue.items.settled` | `fairqueue_queue_items_settled_total`                |
 | `fairqueue.group.turn_wait`     | `fairqueue_group_turn_wait_seconds`                  |
 | `fairqueue.item.wait`           | `fairqueue_item_wait_seconds_{bucket,sum,count}`     |
@@ -182,6 +228,9 @@ sum by (queue) (rate(fairqueue_queue_items_settled_total{outcome="reaped"}[10m])
 # Stale acks: short lease or a blocked event loop.
 sum by (queue) (increase(fairqueue_queue_items_settled_total{outcome="stale"}[10m])) > 0
 
+# Dead letters near the cap (deadLetter.maxCount, 10 000 here): the oldest are being trimmed.
+max by (queue) (fairqueue_queue_dead_letters) > 9000
+
 # Capacity: in flight near every worker slot for a long time (use for: 15m).
   sum by (queue) (fairqueue_queue_items{state="inflight"})
 / sum by (queue) (fairqueue_worker_slots)
@@ -194,8 +243,11 @@ or provider, not from fairqueue.
 Queries that help when an alert fires:
 
 ```promql
-# Which groups are behind, and whether for a worker or for their rate.
-topk(10, max by (queue, group, state) (fairqueue_group_turn_wait_seconds) > 0)
+# How far behind the top groups are, and whether for a worker, their rate or a pause.
+max by (queue, state, rank) (fairqueue_group_turn_wait_seconds) > 0
+
+# Whether a pause explains the lag.
+max by (queue) (fairqueue_queue_paused) > 0 or max by (queue) (fairqueue_queue_groups_paused) > 0
 
 # p99 wait for a worker, and p99 handler time by outcome.
 histogram_quantile(0.99, sum by (queue, le) (rate(fairqueue_item_wait_seconds_bucket[5m])))
