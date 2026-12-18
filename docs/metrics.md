@@ -285,3 +285,73 @@ max by (queue) (fairqueue_queue_paused) > 0 or max by (queue) (fairqueue_queue_g
 histogram_quantile(0.99, sum by (queue, le) (rate(fairqueue_item_wait_seconds_bucket[5m])))
 histogram_quantile(0.99, sum by (queue, outcome, le) (rate(fairqueue_item_duration_seconds_bucket[5m])))
 ```
+
+## Traces
+
+The same entry point follows one item from the request that produced it to
+each handler run. The producer stores the active span's W3C `traceparent`
+in the item; the worker opens a span per run, linked to it.
+
+```ts
+import { trace } from "@opentelemetry/api";
+import { combineHooks, startGroupedWorker } from "@jacksonserafim/fairqueue";
+import { traceHooks, withTrace, workerMetrics } from "@jacksonserafim/fairqueue/otel";
+
+// Producer, inside the request's span: `withTrace` copies its traceparent into `trace`.
+await queue.add(withTrace({ id: message.id, group: phoneId, sub: conversationId, payload }));
+await queue.addMany(items.map((item) => withTrace(item)));
+
+// Worker.
+const tracing = traceHooks(queue, { tracer: trace.getTracer("my-service"), groupLabel });
+startGroupedWorker({
+  ...options,
+  handler: tracing.wrap(handler),
+  ...combineHooks(tracing, workerMetrics(queue, { meter, concurrency: options.concurrency })),
+});
+```
+
+**Producer.** `withTrace(input, ctx?)` returns the input with `trace` set
+from the active span (or `ctx`'s). Without a valid span, with no SDK
+registered for example, it returns the input unchanged and the item stores
+nothing extra. It formats the `traceparent` from the span itself, not
+through the registered propagator, so it works whatever propagators the
+service uses; `tracestate` and baggage are not carried. You can also set
+`trace` yourself: `add` and `addMany` accept a version-00 `traceparent`
+(`00-<32 hex>-<16 hex>-<2 hex>`) and throw a `TypeError` on anything else,
+before writing.
+
+**Worker.** `traceHooks(queue, { tracer })` starts a `CONSUMER` span named
+`process <queue>` on `onStart` and ends it on `onSettled`, so it covers the
+handler and the item's bookkeeping. `wrap(handler)` runs the handler inside
+that span, so the spans the handler starts (HTTP calls, database queries)
+nest under it; this needs a context manager, which the Node SDK registers.
+The hooks alone still trace each run, but without the nesting.
+
+| Attribute                    | Value                                                          |
+| ---------------------------- | -------------------------------------------------------------- |
+| `messaging.system`           | `fairqueue`                                                    |
+| `messaging.operation.type`   | `process`                                                      |
+| `messaging.destination.name` | the queue's `name`                                             |
+| `messaging.message.id`       | the item's `id`                                                |
+| `fairqueue.queue`            | the queue's `name`                                             |
+| `fairqueue.attempt`          | this run's attempt, from 1 (`item.attempts + 1`)               |
+| `fairqueue.group`            | `groupLabel(group)`, only when it returns a value              |
+| `fairqueue.outcome`          | `done`, `retried`, `deferred`, `dropped` or `lost`, at the end |
+
+`retried`, `dropped` and `lost` set the span's status to `ERROR` and record
+the handler's exception. A `deferred` run is not an error.
+
+**Linked, not nested, by default.** Each run starts its own trace with a
+link to the producer's span: an item can run long after the request ended,
+and every attempt would otherwise stretch the request's trace. With
+`producer: "parent"`, the run is a child of the producer's span instead, in
+the same trace.
+
+**Across attempts.** The `traceparent` is stored once, at `add`, so every
+attempt, `GroupedDefer` included, links to the same producer span, and each
+attempt is its own span. A dropped item keeps it in the dead letter set, and
+`retryDropped` puts it back with it. `item.trace` gives the raw value to a
+handler that wants it.
+
+**Cost.** An item added without `trace` stores nothing extra. One with it
+stores a 55-byte field in its hash. Valkey does no other work for it.
