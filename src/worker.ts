@@ -1,6 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
-import type { Redis } from "ioredis";
+import { performance } from "node:perf_hooks";
+import type { Cluster, Redis } from "ioredis";
+import type { GroupedDropInfo } from "./dead-letter.js";
+import { isCluster, nodeKey, nodeServing } from "./cluster.js";
 import type { GroupedItem, GroupedOutcome, GroupedPoll, GroupedQueue } from "./queue.js";
 
 /** What the worker puts in a log line. */
@@ -8,6 +11,8 @@ export interface GroupedLogFields {
   /** What the handler or Valkey threw, as it came. */
   err: unknown;
   itemId?: string;
+  /** The item's `group`, on every line about an item, to find a failing tenant by query. */
+  group?: string;
   attempts?: number;
 }
 
@@ -17,20 +22,83 @@ export interface GroupedLogger {
   error(fields: GroupedLogFields, message: string): void;
 }
 
+/** What `onStart` receives, right before the handler runs. */
+export interface GroupedStartEvent {
+  item: GroupedItem;
+  /** Ms from `readyAt` to the claim, both on Valkey's clock. */
+  waitMs: number;
+}
+
+/**
+ * How an item left the handler: `done` left the queue; `dropped` went to the dead letter set;
+ * `retried` (attempt counted) and `deferred` went back; `lost`: another worker or the reaper has it.
+ */
+export type GroupedSettledOutcome = "done" | "retried" | "deferred" | "dropped" | "lost";
+
+/** What `onSettled` receives, once per handler run, after the item's bookkeeping. */
+export interface GroupedSettledEvent {
+  item: GroupedItem;
+  outcome: GroupedSettledOutcome;
+  /** Ms from `readyAt` to the claim, both on Valkey's clock. */
+  waitMs: number;
+  /** The handler's duration, on the worker's clock. */
+  runMs: number;
+  /** What the handler threw; else, on `lost`, what Valkey threw, if anything. */
+  error?: unknown;
+}
+
+/**
+ * Synchronous observers of each item. A hook that throws is logged and never changes the
+ * item's outcome; `combineHooks` runs several sets.
+ */
+export interface GroupedWorkerHooks {
+  onStart?: (event: GroupedStartEvent) => void;
+  onSettled?: (event: GroupedSettledEvent) => void;
+}
+
+/** One set of hooks that runs every set in order; one set throwing does not skip the rest. */
+export function combineHooks(...sets: Array<GroupedWorkerHooks>): Required<GroupedWorkerHooks> {
+  function runAll<E>(call: (set: GroupedWorkerHooks, event: E) => void): (event: E) => void {
+    return (event) => {
+      const errors: Array<unknown> = [];
+      for (const set of sets) {
+        try {
+          call(set, event);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "several hooks failed");
+      }
+    };
+  }
+  return {
+    onStart: runAll((set, event) => set.onStart?.(event)),
+    onSettled: runAll((set, event) => set.onSettled?.(event)),
+  };
+}
+
 /**
  * Idle workers wait on `BZPOPMIN` and a local timer cuts the wait with `CLIENT UNBLOCK`:
  * Valkey's blocking timeout moves in ~100 ms steps (`hz 10`).
  */
-export interface GroupedWorkerOptions {
+export interface GroupedWorkerOptions extends GroupedWorkerHooks {
   queue: GroupedQueue;
-  /** A dedicated connection with `maxRetriesPerRequest: null`: `BZPOPMIN` holds all of it. */
-  blocking: Redis;
+  /**
+   * A dedicated connection with `maxRetriesPerRequest: null`: `BZPOPMIN` holds all of it. A
+   * dedicated `Cluster` works too: the worker waits on its link to the queue's node.
+   */
+  blocking: Redis | Cluster;
   concurrency: number;
   maxAttempts: number;
   backoffMs: (attempts: number) => number;
   handler: (item: GroupedItem) => Promise<void>;
   log: GroupedLogger;
-  /** `true` drops the item now, without spending the remaining attempts. */
+  /** `true` drops the item now, to the dead letter set, without spending the remaining attempts. */
   isTerminal?: (err: Error) => boolean;
   /** Maximum idle wait, in seconds, with nothing marked (default 5). */
   idleWaitSeconds?: number;
@@ -73,6 +141,8 @@ export interface GroupedWorker {
   readonly active: number;
 }
 
+const CLUSTER_RETRY_MS = 100;
+
 export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   const { queue, log, blocking } = opts;
   let running = true;
@@ -88,19 +158,42 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   let canUnblock = true;
   let waiting = false;
   let latestWaitId = 0;
+  // On a cluster, the link to the node serving the queue's slot; it changes on a failover.
+  let node: Redis | null = null;
   const refreshId = () => {
-    blocking
+    const target = node ?? blocking;
+    target
       .client("ID")
       .then((id) => {
-        blockingId = id;
+        if ((node ?? blocking) === target) {
+          blockingId = id;
+        }
       })
       .catch(() => {
         blockingId = null;
       });
   };
-  blocking.on("ready", refreshId);
-  if (blocking.status === "ready") {
-    refreshId();
+  const cluster = isCluster(blocking) ? blocking : null;
+  if (cluster === null) {
+    blocking.on("ready", refreshId);
+    if (blocking.status === "ready") {
+      refreshId();
+    }
+  }
+
+  function waitConnection(): Redis | Cluster | undefined {
+    if (cluster === null) {
+      return blocking;
+    }
+    const serving = nodeServing(cluster, queue.wakeKey);
+    if (serving !== node) {
+      node = serving ?? null;
+      blockingId = null;
+      if (node !== null) {
+        refreshId();
+      }
+    }
+    return serving;
   }
 
   // `CLIENT UNBLOCK` can land before the `BZPOPMIN` it targets and return 0, so retry while the wait stands.
@@ -109,13 +202,17 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       return;
     }
     queue
-      .unblock(blockingId)
+      .unblock(blockingId, node === null ? undefined : nodeKey(node))
       .then((done) => {
         if (!done && tries < 100) {
           setTimeout(() => interrupt(waitId, tries + 1), 2);
         }
       })
       .catch((error: unknown) => {
+        // Only the server's refusal is for good; a link dropped in a failover is not.
+        if (!(error instanceof Error && /^(ERR|NOPERM) /.test(error.message))) {
+          return;
+        }
         canUnblock = false;
         log.warn(
           { err: error },
@@ -147,7 +244,10 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
         .extend([...inFlight.values()])
         .then((lostIds) => {
           for (const id of lostIds) {
-            log.warn({ err: null, itemId: id }, "grouped lease lost");
+            log.warn(
+              { err: null, itemId: id, group: inFlight.get(id)?.group },
+              "grouped lease lost",
+            );
           }
         })
         .catch((error: unknown) => log.warn({ err: error }, "grouped lease renewal failed"));
@@ -165,83 +265,147 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     wake?.();
   }
 
-  async function settle(item: GroupedItem): Promise<GroupedOutcome | "requeued"> {
-    try {
-      await opts.handler(item);
-      return "done";
-    } catch (error) {
-      const tries = item.attempts + 1;
-      if (GroupedDefer.is(error)) {
-        const countAttempt = error.opts.countAttempt === true;
-        if (countAttempt && tries >= opts.maxAttempts) {
-          log.error({ err: error, itemId: item.id, attempts: tries }, "grouped item dropped");
-          return "dropped";
-        }
-        const { payload } = error.opts;
-        const moved = await queue.fail(
-          item.id,
-          item.token,
-          error.delayMs,
-          payload === undefined ? { countAttempt } : { countAttempt, payload },
-        );
-        if (!moved) {
-          log.warn({ err: null, itemId: item.id }, "grouped lease lost before defer");
-        }
-        return "requeued";
-      }
-      const terminal = error instanceof Error && opts.isTerminal?.(error) === true;
-      if (terminal || tries >= opts.maxAttempts) {
-        log.error({ err: error, itemId: item.id, attempts: tries }, "grouped item dropped");
-        return "dropped";
-      }
-      log.warn({ err: error, itemId: item.id, attempts: tries }, "grouped item will retry");
-      const moved = await queue.fail(item.id, item.token, opts.backoffMs(tries), {
-        countAttempt: true,
-      });
-      if (!moved) {
-        log.warn({ err: null, itemId: item.id }, "grouped lease lost before retry");
-      }
-      return "requeued";
-    }
+  interface Settled {
+    outcome: GroupedSettledOutcome;
+    error?: unknown;
+    next: Array<GroupedItem>;
   }
 
-  async function finish(item: GroupedItem, outcome: GroupedOutcome): Promise<Array<GroupedItem>> {
-    if (!running) {
-      if (!(await queue.ack(item.id, item.token, outcome))) {
+  async function settleFailure(item: GroupedItem, error: unknown): Promise<Settled> {
+    const tries = item.attempts + 1;
+    if (GroupedDefer.is(error)) {
+      const countAttempt = error.opts.countAttempt === true;
+      if (countAttempt && tries >= opts.maxAttempts) {
+        log.error(
+          { err: error, itemId: item.id, group: item.group, attempts: tries },
+          "grouped item dropped",
+        );
+        return finish(item, "dropped", error, { reason: "attempts", error });
+      }
+      const { payload } = error.opts;
+      const moved = await queue.fail(
+        item.id,
+        item.token,
+        error.delayMs,
+        payload === undefined ? { countAttempt } : { countAttempt, payload },
+      );
+      if (!moved) {
+        log.warn(
+          { err: null, itemId: item.id, group: item.group },
+          "grouped lease lost before defer",
+        );
+        return { outcome: "lost", error, next: [] };
+      }
+      // Matches the counters: a defer that spends an attempt counts as `retried`.
+      return { outcome: countAttempt ? "retried" : "deferred", error, next: [] };
+    }
+    const terminal = error instanceof Error && opts.isTerminal?.(error) === true;
+    if (terminal || tries >= opts.maxAttempts) {
+      log.error(
+        { err: error, itemId: item.id, group: item.group, attempts: tries },
+        "grouped item dropped",
+      );
+      return finish(item, "dropped", error, { reason: terminal ? "terminal" : "attempts", error });
+    }
+    log.warn(
+      { err: error, itemId: item.id, group: item.group, attempts: tries },
+      "grouped item will retry",
+    );
+    const moved = await queue.fail(item.id, item.token, opts.backoffMs(tries), {
+      countAttempt: true,
+    });
+    if (!moved) {
+      log.warn(
+        { err: null, itemId: item.id, group: item.group },
+        "grouped lease lost before retry",
+      );
+      return { outcome: "lost", error, next: [] };
+    }
+    return { outcome: "retried", error, next: [] };
+  }
+
+  async function finish(
+    item: GroupedItem,
+    outcome: GroupedOutcome,
+    error?: unknown,
+    drop?: GroupedDropInfo,
+  ): Promise<Settled> {
+    const settled = (acked: boolean, next: Array<GroupedItem>): Settled => {
+      if (!acked) {
         lost(item);
       }
-      return [];
+      return { outcome: acked ? outcome : "lost", error, next };
+    };
+    if (!running) {
+      return settled(await queue.ack(item.id, item.token, outcome, drop), []);
     }
     const extraSlots = Math.max(0, freeSlots());
     slotsPromisedToPoll += extraSlots;
     try {
-      const poll = await queue.ackAndPoll(item.id, item.token, extraSlots + 1, outcome);
-      if (!poll.acked) {
-        lost(item);
-      }
-      return poll.items;
+      const poll = await queue.ackAndPoll(item.id, item.token, extraSlots + 1, outcome, drop);
+      return settled(poll.acked, poll.items);
     } finally {
       slotsPromisedToPoll -= extraSlots;
     }
   }
 
   function lost(item: GroupedItem): void {
-    log.warn({ err: null, itemId: item.id }, "grouped lease lost; another worker owns the item");
+    log.warn(
+      { err: null, itemId: item.id, group: item.group },
+      "grouped lease lost; another worker owns the item",
+    );
+  }
+
+  function callHook(name: keyof GroupedWorkerHooks, item: GroupedItem, call: () => void): void {
+    try {
+      // An async hook would leave a rejection unhandled; catch it the same way.
+      Promise.resolve<unknown>(call()).catch((error: unknown) => hookFailed(name, item, error));
+    } catch (error) {
+      hookFailed(name, item, error);
+    }
+  }
+
+  function hookFailed(name: keyof GroupedWorkerHooks, item: GroupedItem, error: unknown): void {
+    log.warn({ err: error, itemId: item.id, group: item.group }, `grouped ${name} hook failed`);
+  }
+
+  async function run(item: GroupedItem): Promise<{ error: unknown } | null> {
+    try {
+      await opts.handler(item);
+      return null;
+    } catch (error) {
+      return { error };
+    }
   }
 
   function launch(item: GroupedItem): void {
     inFlight.set(item.id, item);
+    const waitMs = Math.max(0, item.claimedAt - item.readyAt);
+    callHook("onStart", item, () => opts.onStart?.({ item, waitMs }));
+    const startedAt = performance.now();
     void (async () => {
-      let next: Array<GroupedItem> = [];
+      let runMs = 0;
+      let failure: { error: unknown } | null = null;
+      let settled: Settled = { outcome: "lost", next: [] };
       try {
-        const outcome = await settle(item);
-        if (outcome !== "requeued") {
-          next = await finish(item, outcome);
-        }
+        failure = await run(item);
+        runMs = performance.now() - startedAt;
+        settled = failure ? await settleFailure(item, failure.error) : await finish(item, "done");
       } catch (error) {
-        log.error({ err: error, itemId: item.id }, "grouped item bookkeeping failed");
+        log.error(
+          { err: error, itemId: item.id, group: item.group },
+          "grouped item bookkeeping failed",
+        );
+        settled = { outcome: "lost", error: failure ? failure.error : error, next: [] };
       } finally {
-        inFlight.delete(item.id);
+        // A run whose lease was reaped can end after this worker claimed the item again.
+        if (inFlight.get(item.id) === item) {
+          inFlight.delete(item.id);
+        }
+        const { outcome, error, next } = settled;
+        callHook("onSettled", item, () =>
+          opts.onSettled?.({ item, outcome, waitMs, runMs, error }),
+        );
         for (const n of next) {
           launch(n);
         }
@@ -254,11 +418,25 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     if (ms <= 0 || !running) {
       return;
     }
+    const connection = waitConnection();
+    if (connection === undefined) {
+      // The slot map names a node that is gone; nothing else would make an idle client refresh it.
+      forgetNode();
+      await sleep(Math.min(ms, CLUSTER_RETRY_MS));
+      return;
+    }
     const precise = canUnblock && blockingId !== null;
     const fallbackTimeoutSeconds = precise ? ms / 1000 + 1 : Math.max(ms / 1000, 0.01);
     waiting = true;
     const waitId = ++latestWaitId;
-    const pop = blocking.bzpopmin(queue.wakeKey, fallbackTimeoutSeconds).catch(() => null);
+    const pop = connection.bzpopmin(queue.wakeKey, fallbackTimeoutSeconds).catch(async () => {
+      // A node that died or lost the slot (MOVED, UNBLOCKED): learn the new owner, then retry.
+      if (cluster !== null) {
+        forgetNode();
+        await sleep(Math.min(ms, CLUSTER_RETRY_MS));
+      }
+      return null;
+    });
     const timer = precise ? setTimeout(() => interrupt(waitId), ms) : undefined;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const stuck = new Promise<"stuck">((resolve) => {
@@ -275,15 +453,34 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     }
   }
 
+  function forgetNode(): void {
+    node = null;
+    blockingId = null;
+    cluster?.refreshSlotsCache();
+  }
+
   function reconnectBlocking(): void {
     log.warn({ err: null }, "grouped blocking connection stuck; reconnecting");
     blockingId = null;
-    // ioredis: `disconnect()` rejects the hung command instead of resending it, and
-    // `connect()` is not awaited because it never settles while the server is silent.
-    blocking.disconnect();
-    blocking.connect().catch((error: unknown) => {
-      log.warn({ err: error }, "grouped blocking reconnect failed");
+    if (cluster !== null) {
+      // The node link has no retry of its own: closed, it leaves the pool and a slot refresh opens a new one.
+      node?.disconnect();
+      forgetNode();
+      return;
+    }
+    // Valkey is down and ioredis is already retrying; a `disconnect()` now would stop it for good.
+    if (blocking.status === "reconnecting") {
+      return;
+    }
+    // ioredis: `disconnect()` rejects the hung command instead of resending it, and a
+    // `connect()` before the close lands is refused, leaving the connection closed for good.
+    blocking.once("end", () => {
+      // Not awaited: `connect()` never settles while the server is silent.
+      blocking.connect().catch((error: unknown) => {
+        log.warn({ err: error }, "grouped blocking reconnect failed");
+      });
     });
+    blocking.disconnect();
   }
 
   const loop = (async () => {

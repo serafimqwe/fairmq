@@ -15,20 +15,30 @@ local function subKey(g, s)
   return P .. 'sub:' .. g .. ':' .. s
 end
 
-local function rescoreGroup(g, floor)
-  local head = redis.call('ZRANGE', P .. 'subs:' .. g, 0, 0, 'WITHSCORES')
-  if #head == 0 then
+-- `headScore`: the score of the group's first subgroup, nil when it has none.
+local function placeGroup(g, headScore, floor)
+  if headScore == nil then
     redis.call('ZREM', P .. 'ready', g)
     return
   end
-  local score = tonumber(head[2])
+  local score = tonumber(headScore)
   if floor ~= nil and score < floor then score = floor end
   redis.call('ZADD', P .. 'ready', string.format('%.3f', score), g)
 end
 
+-- Returns when the group can be served: `at`, or its pause's end; nil = paused with no end, kept out of `ready`.
+local function placeReady(g, at)
+  local pausedUntil = redis.call('ZSCORE', P .. 'paused', g)
+  if pausedUntil == 'inf' then return nil end
+  -- An ended pause scores below `at` (now or later), so it needs no clock read here.
+  if pausedUntil and tonumber(pausedUntil) > at then at = tonumber(pausedUntil) end
+  redis.call('ZADD', P .. 'ready', 'LT', at, g)
+  return at
+end
+
 local function schedule(g, s, at)
   redis.call('ZADD', P .. 'subs:' .. g, at, s)
-  redis.call('ZADD', P .. 'ready', 'LT', at, g)
+  return placeReady(g, at)
 end
 
 -- `armed` is '<until ms>|<worker id>': the idle worker already waiting, and until when.
@@ -73,7 +83,7 @@ local function retry(id, ordered, at, countAttempt, now)
   if countAttempt then redis.call('HINCRBY', key, 'att', 1) end
   redis.call('ZADD', P .. 'enq', at, id)
   if ordered ~= '1' then redis.call('LPUSH', subKey(g, s), id) end
-  schedule(g, s, at)
-  wake(at, now)
+  local readyAt = schedule(g, s, at)
+  if readyAt then wake(readyAt, now) end
   return 1
 end

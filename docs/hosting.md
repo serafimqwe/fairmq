@@ -12,7 +12,6 @@ the links are in each section, and providers can change.
 | `BZPOPMIN` on a dedicated connection              | the idle wait                                                                                | doesn't run                                                    |
 | `maxmemory-policy noeviction`                     | an evicted item corrupts the queue ([production](production.md#maxmemory-policy-noeviction)) | loses items silently                                           |
 | Persistence or a replica with failover            | at-least-once across restarts                                                                | a restart empties the queue                                    |
-| An instance **without** cluster mode              | this beta's client is ioredis's `Redis`                                                      | doesn't connect                                                |
 | `CLIENT ID` and `CLIENT UNBLOCK`                  | cut the wait at the right time                                                               | **works**, with deferred items and the bucket in ~100 ms steps |
 
 About the last row: Valkey's blocking timeout advances in steps of `hz`
@@ -26,25 +25,26 @@ burst; see "Sizing the burst" in the README). For conversation replies,
 
 ## Summary
 
-| Service                               | Usable?                        | `CLIENT UNBLOCK`                       | `noeviction`                 | Durability                                                    |
-| ------------------------------------- | ------------------------------ | -------------------------------------- | ---------------------------- | ------------------------------------------------------------- |
-| **AWS ElastiCache, node-based**       | **Yes, the choice on AWS**     | yes                                    | custom parameter group       | asynchronous Multi-AZ replica; Valkey 9+ has a durability log |
-| AWS MemoryDB                          | After the beta: always cluster | yes                                    | default                      | synchronous Multi-AZ log: nothing acknowledged is lost        |
-| AWS ElastiCache Serverless            | **No**                         | blocked (and `CLIENT ID`)              | no (fixed at `volatile-lru`) | —                                                             |
-| **Google Memorystore for Valkey**     | Yes, without precise wait      | **blocked**                            | configurable                 | AOF or RDB, plus HA                                           |
-| Azure Managed Redis                   | To be tested                   | likely, to be checked behind the proxy | to be checked                | per-second AOF on replicas                                    |
-| Azure Cache for Redis                 | Yes, but being retired         | yes                                    | configurable                 | RDB/AOF only on Premium                                       |
-| **Redis Cloud** (paid Pro/Essentials) | Yes, without cluster mode      | yes                                    | configurable                 | per-second AOF                                                |
-| Upstash                               | Not recommended                | not listed                             | default                      | always persisted                                              |
-| **DigitalOcean Managed Valkey**       | Yes                            | not documented; test it                | default                      | RDB                                                           |
-| Railway (container)                   | Yes, you configure it          | yes                                    | you configure it             | AOF with a volume                                             |
-| Render Key Value                      | Likely                         | to be checked                          | chosen at creation           | disk on paid plans                                            |
+| Service                               | Usable?                    | `CLIENT UNBLOCK`                       | `noeviction`                 | Durability                                                    |
+| ------------------------------------- | -------------------------- | -------------------------------------- | ---------------------------- | ------------------------------------------------------------- |
+| **AWS ElastiCache, node-based**       | **Yes, the choice on AWS** | yes                                    | custom parameter group       | asynchronous Multi-AZ replica; Valkey 9+ has a durability log |
+| AWS MemoryDB                          | Yes, always cluster        | yes                                    | default                      | synchronous Multi-AZ log: nothing acknowledged is lost        |
+| AWS ElastiCache Serverless            | **No**                     | blocked (and `CLIENT ID`)              | no (fixed at `volatile-lru`) | —                                                             |
+| **Google Memorystore for Valkey**     | Yes, without precise wait  | **blocked**                            | configurable                 | AOF or RDB, plus HA                                           |
+| Azure Managed Redis                   | To be tested               | likely, to be checked behind the proxy | to be checked                | per-second AOF on replicas                                    |
+| Azure Cache for Redis                 | Yes, but being retired     | yes                                    | configurable                 | RDB/AOF only on Premium                                       |
+| **Redis Cloud** (paid Pro/Essentials) | Yes                        | yes                                    | configurable                 | per-second AOF                                                |
+| Upstash                               | Not recommended            | not listed                             | default                      | always persisted                                              |
+| **DigitalOcean Managed Valkey**       | Yes                        | not documented; test it                | default                      | RDB                                                           |
+| Railway (container)                   | Yes, you configure it      | yes                                    | you configure it             | AOF with a volume                                             |
+| Render Key Value                      | Likely                     | to be checked                          | chosen at creation           | disk on paid plans                                            |
 
-For getbots, which runs on AWS: **node-based ElastiCache**, cluster mode
-disabled, a Multi-AZ replica and `noeviction`, with the idempotent handler.
-If losing an acknowledged `add` on failover isn't acceptable, Valkey 9 with
-synchronous durability. MemoryDB would be the natural fit, but it is always
-cluster, and the cluster client is left for after the beta.
+For getbots, which runs on AWS: **node-based ElastiCache**, a Multi-AZ
+replica and `noeviction`, with the idempotent handler; cluster mode
+disabled, or enabled once one queue needs more than one core
+([sharding](production.md#sharding-a-queue-across-names)). If losing an
+acknowledged `add` on failover isn't acceptable, Valkey 9 with synchronous
+durability, or MemoryDB.
 
 ## AWS ElastiCache, node-based (not Serverless)
 
@@ -56,8 +56,10 @@ cluster, and the cluster client is left for after the beta.
   fairqueue uses keys with a TTL (`reaping`, `armed`, the aliases), which
   `volatile-lru` would evict; and evicting any of the queue's keys
   corrupts it.
-- **Cluster mode disabled**, with a replica in another AZ and automatic
-  failover. Use the primary endpoint.
+- A replica in another AZ and automatic failover. Cluster mode disabled:
+  the primary endpoint and ioredis's `Redis`. Cluster mode enabled: the
+  configuration endpoint and ioredis's `Cluster`
+  ([cluster](production.md#cluster)).
 - AOF is not available for Valkey on ElastiCache. Durability comes from the
   replica, which is **asynchronous**: on failover (a few seconds, the primary
   endpoint's DNS changes) "a small amount of data might be lost"
@@ -71,10 +73,10 @@ cluster, and the cluster client is left for after the beta.
   Even with it, the default policy is still `volatile-lru`.
 - TLS in transit is optional; turn it on.
 
-## AWS MemoryDB — after the beta
+## AWS MemoryDB
 
-AWS's best fit for an at-least-once queue, once fairqueue
-speaks `Cluster`:
+AWS's best fit for an at-least-once queue. It is always cluster, with TLS:
+use ioredis's `Cluster` ([cluster](production.md#cluster)).
 
 - Every command fairqueue uses is allowed; the restricted ones are
   administrative ([list](https://docs.aws.amazon.com/memorydb/latest/devguide/restrictedcommands.html)).
@@ -84,14 +86,10 @@ speaks `Cluster`:
   ([consistency](https://docs.aws.amazon.com/memorydb/latest/devguide/consistency.html)):
   an acknowledged `add` or `ack` is never undone.
 
-But it is always cluster, with TLS, and needs a cluster client. In this beta
-the client is ioredis's `Redis`, and `CLIENT UNBLOCK` has to reach the same
-node as the blocking connection: not tested.
-
 ## AWS ElastiCache Serverless — do not use
 
 It refuses `CLIENT ID` and `CLIENT UNBLOCK`, fixes `maxmemory-policy volatile-lru`,
-requires a cluster client with TLS and may disconnect clients to balance
+and may disconnect clients to balance
 load, which drops the blocking connection
 ([configuration](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/RedisConfiguration.html)).
 The eviction policy alone is enough: BullMQ recommends the same for the
@@ -107,7 +105,7 @@ same reason ([BullMQ](https://docs.bullmq.io/guide/redis-tm-hosting/aws-elastica
 - AOF (per second or on every write) or RDB, not both; Google
   recommends HA together with persistence
   ([persistence](https://docs.cloud.google.com/memorystore/docs/valkey/persistence-overview)).
-- Use the non-cluster mode.
+- Either mode works: ioredis's `Redis` without cluster mode, `Cluster` with it.
 
 ## Azure
 
@@ -132,8 +130,9 @@ Per-second AOF, only on replicas, and it requires HA
 eviction" ([eviction](https://redis.io/docs/latest/operate/rc/databases/configuration/data-eviction-policies/)).
 Per-second AOF on paid plans; the free one doesn't persist
 ([persistence](https://redis.io/docs/latest/operate/rc/databases/configuration/data-persistence/)).
-Create the database without the OSS Cluster API. There is a proxy here too:
-confirm that `UNBLOCK` cuts the wait short.
+Without the OSS Cluster API, a proxy sits in front: confirm that `UNBLOCK`
+cuts the wait short. With it, use ioredis's `Cluster`, which talks to the
+nodes directly.
 
 ## Upstash — not recommended
 

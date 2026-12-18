@@ -3,6 +3,8 @@ export {
   GroupedQueue,
   loadGroupedScripts,
   type GroupedAddInput,
+  type GroupedCluster,
+  type GroupedCommands,
   type GroupedCounters,
   type GroupedItem,
   type GroupedLease,
@@ -12,15 +14,35 @@ export {
   type GroupedQueueStats,
   type GroupedRedis,
   type GroupRate,
+  type GroupWaiting,
+  type GroupWaitingState,
 } from "./queue.js";
 export {
+  combineHooks,
   GroupedDefer,
   startGroupedWorker,
   type GroupedLogFields,
   type GroupedLogger,
+  type GroupedSettledEvent,
+  type GroupedSettledOutcome,
+  type GroupedStartEvent,
   type GroupedWorker,
+  type GroupedWorkerHooks,
   type GroupedWorkerOptions,
 } from "./worker.js";
+export type {
+  GroupedItemInfo,
+  GroupedItemPage,
+  GroupedItemState,
+  GroupedListOptions,
+} from "./inspect.js";
+export type {
+  GroupedDeadLetterOptions,
+  GroupedDropInfo,
+  GroupedDroppedItem,
+  GroupedDroppedPage,
+  GroupedDropReason,
+} from "./dead-letter.js";
 export { createMicroBatcher, type MicroBatcher } from "./batcher.js";
 export {
   BudgetExceededError,

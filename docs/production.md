@@ -26,7 +26,10 @@ applies to the whole instance. Cache and queue on separate instances.
 
 ### Persistence
 
-Without persistence, a Valkey restart empties the queue. For real
+Without persistence, a Valkey restart empties the queue: waiting, deferred
+and in-flight items, the counters and the rates set with `setGroupRate`.
+The worker carries on without restarting; a handler that was running
+finishes, its `ack` finds no item and counts `stale`. For real
 at-least-once:
 
 ```
@@ -65,12 +68,34 @@ the handler.
 
 ### Cluster
 
-All keys of a queue live under `gq:{<name>}:`, in a single slot, so the
-scripts are valid in a cluster. But the client (`defineGroupedCommands`,
-`startGroupedWorker`) is tested only with ioredis's `Redis`, not with
-`Cluster`: **in this beta, use an instance without cluster mode** (primary +
-replicas). Different queues can go to different instances if one can't
-keep up.
+All keys of a queue live under `gq:{<name>}:`, in a single slot, so every
+script runs on one node. Pass an ioredis `Cluster` wherever a `Redis` goes:
+
+```ts
+const redis = defineGroupedCommands(new Cluster(nodes));
+await loadGroupedScripts(redis); // on every master
+const blocking = new Cluster(nodes, { redisOptions: { maxRetriesPerRequest: null } });
+startGroupedWorker({ queue, blocking /* , ... */ });
+```
+
+- **One queue lives on one node**, the master that owns its slot. Different
+  queue names spread across the masters, and so do the shards of one
+  logical queue ([sharding](#sharding-a-queue-across-names)): a cluster is
+  how N shards get N cores without running N instances.
+- **The blocking `Cluster` is dedicated to one worker**, like the standalone
+  connection. The worker waits on its link to the node serving the queue,
+  sends `CLIENT UNBLOCK` to that same node through the command client, and
+  follows the slot after a failover or a resharding.
+- **Failover:** a script that the new master lacks runs anyway (ioredis
+  resends it with `EVAL` on `NOSCRIPT`). Commands fail for the seconds the
+  election takes (`cluster-node-timeout` plus the vote); the worker logs and
+  retries, and items whose `ack` was lost come back through `reap`.
+  Replication is asynchronous, as on a standalone primary with a replica:
+  an `add` acknowledged by a master that dies before its replica copied it
+  is lost. A handover (`CLUSTER FAILOVER`, or a managed service's planned
+  maintenance) waits for the replica and loses nothing.
+- The tests run against a 3-master Valkey cluster with a replica each,
+  including a graceful failover and a `kill -9` of the queue's master.
 
 ## 2. Connections
 
@@ -181,7 +206,9 @@ when the process dies. 30 s is a good start.
 Below ~3 s, a long event loop pause (GC, heavy synchronous code) can let the
 lease expire with the handler still alive: another worker claims the item,
 both run, and the first gets `false` from `ack` (the `stale` counter). If
-`stale` grows, the lease is too short or the event loop is blocking.
+`stale` grows, the lease is too short or the event loop is blocking. Valkey
+frozen for longer than `leaseMs` (a stalled VM, a paused container) does the
+same to every item in flight: the first `reap` after it returns them all.
 
 ### `maxAttempts`, `backoffMs` and `isTerminal`
 
@@ -195,11 +222,19 @@ both run, and the first gets `false` from `ack` (the `stale` counter). If
   never reaches the `catch`. `reap` returns it with one more attempt and, on
   the last one, drops it (`dropped`), like an ordinary error.
 
-### Dropped items are gone
+### Dropped items go to the dead letter set
 
-There is no DLQ in this beta: a dropped item leaves the queue along with its
-payload. If it needs to be investigated or reprocessed, write it to your own
-database in the handler, on the last attempt:
+A dropped item, including one `reap` dropped because it crashed the process,
+goes to the queue's dead letter set: list it with `queue.listDropped`, put it
+back with `queue.retryDropped(id)`, delete it with `queue.purgeDropped`. The
+set is capped by `deadLetter: { maxCount, maxAgeMs }` (default 10,000 items
+and 7 days), oldest first, so under a failure storm the oldest dead letters
+go. Size the cap from the memory budget: a dead letter costs about what a
+waiting item does (see [Memory](#memory)), so 10,000 of them with a 200-byte
+payload are ~7 MB.
+
+If an item must outlive the cap, write it to your own database in the
+handler, on the last attempt:
 
 ```ts
 handler: async (item) => {
@@ -212,14 +247,20 @@ handler: async (item) => {
 },
 ```
 
-An item dropped by `reap` (the one that crashed the process) doesn't go
-through the handler; it shows up only in the `dropped` counter.
+An item dropped by `reap` doesn't go through the handler, so only the dead
+letter set (reason `reaped`) and the `dropped` counter record it.
 
 ### Sensitive data
 
 The payload is stored in plain text in Valkey, in the AOF and in snapshots.
 Use TLS and a password (or IAM) on Valkey, and prefer storing ids over storing
 message content or personal data.
+
+The dead letter set keeps a dropped item's payload and its last error as
+`name: message` (never the stack, the cause or other fields), for up to
+`maxAgeMs`. An error message can carry personal data (an exception that
+quotes the phone number): keep messages free of it, shorten `maxAgeMs`, or
+turn the set off with `deadLetter: false`.
 
 ## 5. Observing
 
@@ -232,25 +273,175 @@ having:
 | `dropped` rate     | > 0 sustained                                  | external service refusing, bad payload, item that crashes the process |
 | `reaped` rate      | > 0 sustained                                  | processes dying with items in flight (OOM, deploy without `stop`)     |
 | `stale` rate       | > 0                                            | short lease or blocked event loop                                     |
+| `deadLetters`      | near `deadLetter.maxCount`                     | drops outpace triage: the oldest dead letters are being trimmed       |
 | `inflight`         | near `processes × concurrency` for a long time | slow handler: more workers or more concurrency                        |
 | Valkey memory      | > 70% of `maxmemory`                           | backlog; `add` is going to fail with OOM                              |
 
+When `oldestAwaitingMs` fires, `queue.groupsWaiting(10)` names the groups
+behind and whether they wait for a worker (`ready`), for their rate
+(`rate-limited`) or for a pause to end (`paused`). A paused group's items
+keep aging, so a long pause trips this alert by design; export
+`stats().paused` and `pausedAll` next to it so the alert says why.
+
+### Emergency brake and circuit breaker
+
+When the service behind a group is down, every item of the group would
+spend its attempts one by one and end up dropped. Pause the group instead:
+
+```ts
+handler: async (item) => {
+  try {
+    await send(item);
+  } catch (err) {
+    if (err instanceof ServiceDownError) {
+      // Open the breaker: the group waits 30 s, no attempts spent by the items behind it.
+      await queue.pause(item.group, Date.now() + 30_000);
+      throw new GroupedDefer(0);
+    }
+    throw err;
+  }
+},
+```
+
+- With an `untilMs`, the group comes back on its own (the half-open probe
+  is simply the next item); without one, it stays paused until someone calls
+  `resume`. Prefer an end: a pause with no end that nobody resumes holds
+  the group forever.
+- `untilMs` is compared with Valkey's clock: keep hosts on NTP.
+- `pauseAll()` is the brake for the whole queue (a bad deploy of the
+  handler, an incident on a shared dependency). Items in flight finish;
+  nothing new starts until `resumeAll()` or the `untilMs`.
+- `resume` and `resumeAll` wake an idle worker at once.
+
 The counters only grow (Prometheus counter format); the rate is the
-derivative. fairqueue doesn't measure handler duration: measure it inside the
-handler.
+derivative. For latency, record the worker's `onSettled` hook: `waitMs` (time
+ready in the queue, on Valkey's clock) and `runMs` (handler duration) per
+`outcome`.
+
+## Sharding a queue across names
+
+Every key of a queue shares one hash tag (`gq:{<name>}:`), and every
+operation is a Lua script, which Valkey runs on its single main thread. So
+one queue is served by **one Valkey core**, however many workers you add.
+The measured ceiling is in the README, under
+[Ceiling of one queue](../README.md#ceiling-of-one-queue). Past it, split
+the logical queue into N queues with their own names: `replies-0` …
+`replies-3`.
+
+**The shards must live on different Valkey instances.** All the queues of
+one instance share that instance's main thread, so four shards on one
+instance still fit in one core. One instance per shard (each one a primary
+with its replica, `noeviction`, and the rest of section 1), or one
+[cluster](#cluster): each name has its own hash tag, so the shards fall in
+different slots. Check with `CLUSTER KEYSLOT gq:{replies-0}:` that the
+slots of your shard names land on different masters; with few shards, two
+names can hash to the same one.
+
+### A group stays in one shard
+
+Pick the shard from a **stable** hash of the group, never at random or round
+robin. Then everything the queue promises per group still holds: the
+group's rate, the order of each `sub` (a `sub` belongs to one group), and
+`add`'s idempotency by `id` (the same item always reaches the same shard).
+The hash must give the same answer in every process and every deploy, so
+not one seeded per process; FNV-1a is enough:
+
+```ts
+/** FNV-1a: the same group lands in the same shard in every process and deploy. */
+export function shardOf(group: string, shards: number): number {
+  let hash = 0x811c9dc5;
+  for (const byte of Buffer.from(group)) {
+    hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  }
+  return hash % shards;
+}
+
+// One Valkey instance per shard; N is urls.length.
+const urls = [process.env.VALKEY_0_URL!, process.env.VALKEY_1_URL!, process.env.VALKEY_2_URL!];
+const shards = await Promise.all(
+  urls.map(async (url, i) => {
+    const redis = defineGroupedCommands(new Redis(url));
+    await loadGroupedScripts(redis);
+    return new GroupedQueue(redis, {
+      name: `replies-${i}`,
+      ordered: true,
+      ratePerSecond: 80,
+      burst: 2,
+      leaseMs: 30_000,
+    });
+  }),
+);
+const repliesFor = (group: string) => shards[shardOf(group, shards.length)];
+
+await repliesFor(phoneId).add({ id: message.id, group: phoneId, sub: conversationId, payload });
+```
+
+fairqueue doesn't ship this helper: the hash, N and where each shard lives
+are your deployment's choices.
+
+### Workers
+
+A worker serves one queue. Either run one set of processes per shard, sized
+for that shard's load, or have every process start one worker per shard,
+each with its own blocking connection to that shard's instance:
+
+```ts
+const workers = shards.map((queue, i) =>
+  startGroupedWorker({
+    queue,
+    blocking: new Redis(urls[i], { maxRetriesPerRequest: null }),
+    concurrency: 10,
+    handler,
+  }),
+);
+// on SIGTERM: await Promise.all(workers.map((w) => w.stop()));
+```
+
+With one worker per shard in every process, a process's concurrency is the
+sum of its workers', and its connections are one command connection plus one
+blocking connection per shard. Check `maxclients` on each instance.
+
+### What it costs
+
+- **Fairness holds within a shard, not across shards.** Rotation is between
+  the groups of one shard. A busy shard's groups wait for each other while a
+  quiet shard's workers sit idle, unless every process also works the busy
+  shard. A hash spreads groups evenly by count, not by load: one huge group
+  fills its shard alone.
+- **Rates hold per group, as before**, because a group is in one shard.
+  Call `setGroupRate`, `groupRate` and `clearGroupRate` on that shard:
+  `repliesFor(phone).setGroupRate(phone, rate)`.
+- **`splitBudget` doesn't change.** It splits a group's outside limit
+  between logical queues (replies and campaign on one phone number). Each
+  slice goes to the shard of that group in each logical queue; don't divide
+  it by N, since the group is only in one of them.
+- **`stats()`, `groupsWaiting()`, `get()` and `list()` are per shard.** Sum
+  `awaiting`, `deferred`, `inflight`, `groups` and the counters; take the
+  largest `oldestAwaitingMs`; merge the `groupsWaiting(n)` lists, longest
+  wait first, and keep `n`. `get(id)` needs the shard, so the group, or a
+  look in every shard.
+- **Changing N moves groups.** With a new N, most groups map to another
+  shard, and a group with items in both runs at up to twice its rate, can
+  run a `sub` out of order, and loses `add`'s deduplication across the two.
+  For an ordered queue, stop producing, wait until every old shard is empty
+  (`awaiting`, `deferred` and `inflight` at 0), then produce with the new N.
+  For an unordered queue, if a brief double rate is acceptable, produce with
+  the new N and keep workers on the old shards until they are empty. Pick N
+  with headroom so it rarely changes.
 
 ## Short checklist
 
 - [ ] `maxmemory-policy noeviction`, instance dedicated to queues
 - [ ] AOF `everysec` or a replica with automatic failover
 - [ ] A service other than ElastiCache Serverless (see [hosting.md](hosting.md))
-- [ ] Instance without cluster mode
 - [ ] `loadGroupedScripts` at startup
 - [ ] Dedicated blocking connection per worker, `maxRetriesPerRequest: null`
 - [ ] Producer with `enableOfflineQueue: false` in routes
 - [ ] `on("error")` on every connection
 - [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs` < orchestrator deadline
 - [ ] Handler idempotent by `item.id`
-- [ ] Store the item on the last attempt, if it must not disappear
-- [ ] `stats()` exported, alerts on delay and on `dropped`
+- [ ] `deadLetter` caps sized for the memory budget, or the item stored on the last attempt if it must outlive them
+- [ ] `stats()` exported, alerts on delay and on `dropped` (with `paused`
+      and `pausedAll` next to the delay)
 - [ ] TLS and password on Valkey; ids in the payload, not personal data
+- [ ] If one queue is past its ceiling: shards on separate instances, picked by a stable hash of the group

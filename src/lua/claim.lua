@@ -6,12 +6,13 @@
 --- @arg burst
 --- @arg waiter
 
--- Returns {waitMs (-1 = queue empty), then per item: id, payload, group, sub, attempts, enq, nb, tk}.
+-- Returns {waitMs (-1 = queue empty), now, then per item: id, payload, group, sub, attempts, enq, nb, tk}.
 return claim(
   tonumber(ARG.want),
   tonumber(ARG.lease),
   ARG.ordered,
   tonumber(ARG.rate),
   tonumber(ARG.burst),
-  ARG.waiter
+  ARG.waiter,
+  fineNowMs()
 )

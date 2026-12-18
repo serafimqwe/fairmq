@@ -11,7 +11,8 @@
     "sourceMap": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": { "@jacksonserafim/fairqueue": ["./src/index.ts"] }
   },
   "include": ["src/**/*", "tests/**/*", "examples/**/*", "bench/**/*", "tools/**/*"],
   "exclude": ["node_modules", "dist"]

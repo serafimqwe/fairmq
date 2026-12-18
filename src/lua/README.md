@@ -24,23 +24,41 @@ The scripts of the grouped engine. Each operation is ONE
 Lua script: Valkey runs it atomically, so "take the next one in turn" has
 no race between workers and needs no lock at all.
 
-The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single slot):
+The keys, all under `gq:{<queue>}:` (the hash tag keeps the queue in a single slot).
+A script declares only the prefix (`KEYS[1]`) and builds every key from it; a
+cluster accepts undeclared keys in the declared key's slot, and the hash tag
+guarantees that one (`tests/cluster.test.ts`). Never build a key from `ARGV`
+without the prefix:
 
 - `item:<id>` hash — payload, group, subgroup, attempts, cost, deadline
 - `sub:<g>:<s>` FIFO list of the subgroup's ids
 - `subs:<g>` zset of the group's subgroups with work, score = ready at
-- `ready` zset of groups, score = when the group can be served
+- `ready` zset of groups, score = when the group can be served; a
+  paused group scores at its pause's end, or is absent when the pause
+  has no end
 - `bucket:<g>` hash of the group's token bucket
 - `rate:<g>` hash of the group's OWN rate and burst; without it, the
   queue's apply (what `claim` receives)
 - `inflight` zset of items in flight, score = lease end
-- `enq` zset of awaiting items, score = ready at (metrics)
+- `enq` zset of awaiting items, score = ready at (metrics, `get`, `list`)
 - `wake` zset that wakes idle workers (BZPOPMIN): `now`
   with score 0 when there is work ready, `next` with the
   time of the next deferred item. Two members at most
 - `count` hash of the counters (done, dropped, retried, deferred,
   reaped, stale), which only grow
+- `dead` zset of the dead letters, score = when the item was dropped
+- `dead:<id>` hash of a dead letter — payload, group, subgroup, attempts,
+  cost, enqueued at, dropped at (`at`), reason (`why`: attempts, terminal,
+  reaped) and the last error (`err`, `name: message`, at most 200 chars).
+  `ack` with outcome `dropped` moves `item:<id>` here; every drop and every
+  `reap` trims at most 10 of the oldest past the count or age cap, so the
+  work per call stays bounded
 - `reaping` short lock that allows one `reap` per interval
+- `paused` zset of paused groups, score = when the pause ends (`+inf` =
+  until `resume`). Read only when a group is (re)scheduled, never by
+  `claim`'s loop; ended entries stay until the next `pause`/`resume`
+- `paused-all` `inf` or `<until ms>` (with `PXAT`, so it ends on its
+  own): `claim` reads it once per call and hands out nothing while it exists
 - `armed` `<time>|<worker>`: an idle worker is already waiting until that
   time, so a deferred item due later needs no
   signal; expires on its own if the worker disappears
@@ -60,5 +78,11 @@ microsecond fraction of `TIME` (plus 1 µs per item served in the same `claim`,
 which remains eligible within it), so whoever had been waiting longest comes
 first — a group with 10k items does not hold back the one that has one, not even when
 the `claim`s are one item each (`ackAndPoll`).
+
+Pause: `pause` moves the group's `ready` score to the pause's end (or
+removes it), and `schedule` (via `placeReady`) never scores a paused group
+before that end. So `claim` simply doesn't see a paused group: no tokens
+spent, no per-claim check. `resume` puts it back at its first subgroup's
+score and `wake`s.
 
 The clock is the server's `TIME`, the only one all hosts share.

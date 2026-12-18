@@ -3,11 +3,14 @@
 --- @arg max
 --- @arg guardMs
 --- @arg maxAttempts
+--- @arg deadMax
+--- @arg deadMaxAgeMs
 
 -- Returns how many expired leases were swept, or -1 when another worker holds `reaping`.
 local max = tonumber(ARG.max)
 local guard = tonumber(ARG.guardMs)
 local maxAttempts = tonumber(ARG.maxAttempts)
+local dead = deadArgs('reaped', '', ARG.deadMax, ARG.deadMaxAgeMs)
 if guard > 0 and not redis.call('SET', P .. 'reaping', '1', 'NX', 'PX', guard) then return -1 end
 local now = nowMs()
 local expired = redis.call('ZRANGEBYSCORE', P .. 'inflight', '-inf', now, 'LIMIT', 0, max)
@@ -15,11 +18,13 @@ for _, id in ipairs(expired) do
   local attempts, tk = unpack(redis.call('HMGET', P .. 'item:' .. id, 'att', 'tk'))
   -- Expired on its last attempt: the item crashes the worker, so it never reaches `fail`.
   if maxAttempts > 0 and tk and (tonumber(attempts) or 0) + 1 >= maxAttempts then
-    ack(id, tk, ARG.ordered, 'dropped', now)
+    ack(id, tk, ARG.ordered, 'dropped', now, dead)
   elseif retry(id, ARG.ordered, now, true, now) == 1 then
     count('reaped')
   end
 end
+-- The age cap holds even when nothing is dropped: every reap interval trims a few.
+if dead.max > 0 then trimDead(dead.max, dead.maxAgeMs, now) end
 -- A full sweep may have left more: release the lock so the next reap follows at once.
 if #expired >= max then redis.call('DEL', P .. 'reaping') end
 return #expired

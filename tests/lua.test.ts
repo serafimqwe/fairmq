@@ -20,6 +20,7 @@ describe("lua build", () => {
   it("registers one command per script, the ones GroupedRedis declares", () => {
     const declared: Array<keyof GroupedRedis & string> = [
       "gqAdd",
+      "gqAddMany",
       "gqClaim",
       "gqAck",
       "gqAckClaim",
@@ -28,6 +29,16 @@ describe("lua build", () => {
       "gqReap",
       "gqSetRate",
       "gqStats",
+      "gqGetItem",
+      "gqListItems",
+      "gqGroupsWaiting",
+      "gqListDropped",
+      "gqRetryDropped",
+      "gqPurgeDropped",
+      "gqPause",
+      "gqResume",
+      "gqPauseAll",
+      "gqResumeAll",
     ];
     expect(
       Object.values(SCRIPTS)

@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Redis } from "ioredis";
 import {
+  combineHooks,
   defineGroupedCommands,
   loadGroupedScripts,
   GroupedDefer,
@@ -12,6 +13,8 @@ import type {
   GroupedItem,
   GroupedLogFields,
   GroupedLogger,
+  GroupedSettledEvent,
+  GroupedStartEvent,
   GroupedWorkerOptions,
 } from "../src/index.js";
 import { startTestRedis } from "./redis-container.js";
@@ -55,13 +58,18 @@ interface LogLine {
   fields: GroupedLogFields;
 }
 
-function recordingLog(): GroupedLogger & { lines: Array<LogLine>; messages(): Array<string> } {
+function recordingLog(): GroupedLogger & {
+  lines: Array<LogLine>;
+  messages(): Array<string>;
+  fieldsOf(message: string): GroupedLogFields | undefined;
+} {
   const lines: Array<LogLine> = [];
   return {
     lines,
     warn: (fields, message) => lines.push({ level: "warn", message, fields }),
     error: (fields, message) => lines.push({ level: "error", message, fields }),
     messages: () => lines.map((l) => l.message),
+    fieldsOf: (message) => lines.find((l) => l.message === message)?.fields,
   };
 }
 
@@ -127,7 +135,7 @@ describe("worker retry and drop", () => {
     expect(log.lines).toContainEqual({
       level: "warn",
       message: "grouped item will retry",
-      fields: expect.objectContaining({ itemId: "x", attempts: 1 }),
+      fields: expect.objectContaining({ itemId: "x", group: "g", attempts: 1 }),
     });
     expect((await q.stats()).counters).toMatchObject({ retried: 1, done: 1, dropped: 0 });
   });
@@ -147,6 +155,7 @@ describe("worker retry and drop", () => {
     await waitFor(async () => expect(await q.has("x")).toBe(false));
     expect(runs).toBe(1);
     expect(log.messages()).toEqual(["grouped item dropped"]);
+    expect(log.fieldsOf("grouped item dropped")).toMatchObject({ itemId: "x", group: "g" });
     expect((await q.stats()).counters).toMatchObject({ retried: 0, dropped: 1 });
   });
 
@@ -164,6 +173,7 @@ describe("worker retry and drop", () => {
     await waitFor(async () => expect(await q.has("x")).toBe(false));
     expect(attempts).toEqual([0, 1]);
     expect(log.messages()).toEqual(["grouped item will retry", "grouped item dropped"]);
+    expect(log.fieldsOf("grouped item dropped")).toMatchObject({ itemId: "x", group: "g" });
     expect((await q.stats()).counters).toMatchObject({ retried: 1, dropped: 1 });
   });
 
@@ -181,6 +191,7 @@ describe("worker retry and drop", () => {
     await waitFor(async () => expect(await q.has("x")).toBe(false));
     expect(attempts).toEqual([0, 1]);
     expect(log.messages()).toEqual(["grouped item dropped"]);
+    expect(log.fieldsOf("grouped item dropped")).toMatchObject({ itemId: "x", group: "g" });
     expect((await q.stats()).counters).toMatchObject({ retried: 1, dropped: 1 });
   });
 });
@@ -198,12 +209,15 @@ describe("worker that loses its lease mid-flight", () => {
       expect(log.lines).toContainEqual({
         level: "warn",
         message: "grouped lease lost",
-        fields: { err: null, itemId: "x" },
+        fields: { err: null, itemId: "x", group: "g" },
       }),
     );
     release();
     await waitFor(() =>
-      expect(log.messages()).toContain("grouped lease lost; another worker owns the item"),
+      expect(log.fieldsOf("grouped lease lost; another worker owns the item")).toMatchObject({
+        itemId: "x",
+        group: "g",
+      }),
     );
     expect(await q.ack(stolen.id, stolen.token)).toBe(true);
     expect((await q.stats()).counters).toMatchObject({ done: 1, reaped: 1 });
@@ -239,7 +253,7 @@ describe("worker that loses its lease mid-flight", () => {
     await waitFor(() => expect(worker.active).toBe(1));
     const stolen = await steal(q);
     release();
-    await waitFor(() => expect(log.messages()).toContain(message));
+    await waitFor(() => expect(log.fieldsOf(message)).toMatchObject({ itemId: "x", group: "g" }));
     expect(await q.ack(stolen.id, stolen.token)).toBe(true);
     expect((await q.stats()).counters).toMatchObject({ retried: 0, deferred: 0, done: 1 });
   });
@@ -334,7 +348,214 @@ describe("worker under Valkey errors", () => {
     expect(log.lines).toContainEqual({
       level: "error",
       message: "grouped item bookkeeping failed",
-      fields: expect.objectContaining({ itemId: "x" }),
+      fields: expect.objectContaining({ itemId: "x", group: "g" }),
     });
+  });
+});
+
+function recordingHooks() {
+  const started: Array<GroupedStartEvent> = [];
+  const settled: Array<GroupedSettledEvent> = [];
+  return {
+    started,
+    settled,
+    onStart: (event: GroupedStartEvent) => started.push(event),
+    onSettled: (event: GroupedSettledEvent) => settled.push(event),
+    outcomes: () => settled.map((e) => e.outcome),
+  };
+}
+
+describe("worker hooks", () => {
+  it.each([
+    ["done", null, ["done"]],
+    ["retried", new Error("boom"), ["retried", "done"]],
+    ["deferred", new GroupedDefer(0), ["deferred", "done"]],
+    ["retried", new GroupedDefer(0, { countAttempt: true }), ["retried", "done"]],
+  ] as const)("fires one onSettled per run: %s", async (_, thrownOnce, outcomes) => {
+    const q = queue();
+    await add(q, "x");
+    const hooks = recordingHooks();
+    start(q, {
+      ...hooks,
+      handler: async () => {
+        if (thrownOnce !== null && hooks.started.length === 1) {
+          throw thrownOnce;
+        }
+      },
+    });
+    await waitFor(() => expect(hooks.outcomes()).toEqual(outcomes));
+    expect(hooks.started).toHaveLength(outcomes.length);
+    expect(hooks.settled[0].error).toBe(thrownOnce ?? undefined);
+    expect(hooks.settled.at(-1)?.error).toBeUndefined();
+  });
+
+  it("reports a drop with what the handler threw", async () => {
+    const boom = new Error("boom");
+    const q = queue();
+    await add(q, "x");
+    const hooks = recordingHooks();
+    start(q, {
+      ...hooks,
+      maxAttempts: 1,
+      handler: async () => {
+        throw boom;
+      },
+    });
+    await waitFor(() => expect(hooks.outcomes()).toEqual(["dropped"]));
+    expect(hooks.settled[0].error).toBe(boom);
+  });
+
+  it("measures the handler's run and passes the same waitMs to both hooks", async () => {
+    const q = queue();
+    await add(q, "x");
+    const hooks = recordingHooks();
+    start(q, { ...hooks, handler: () => sleep(60) });
+    await waitFor(() => expect(hooks.outcomes()).toEqual(["done"]));
+    const [settled] = hooks.settled;
+    expect(settled.runMs).toBeGreaterThanOrEqual(55);
+    expect(settled.runMs).toBeLessThan(1000);
+    expect(settled.waitMs).toBe(hooks.started[0].waitMs);
+    expect(settled.item.id).toBe("x");
+  });
+
+  it.each([10_000, -10_000])(
+    "takes waitMs from Valkey's clock with the worker's clock %d ms off",
+    async (skewMs) => {
+      const q = queue();
+      await add(q, "x");
+      await add(q, "later", 300);
+      await sleep(300);
+      const realNow = Date.now.bind(Date);
+      vi.spyOn(Date, "now").mockImplementation(() => realNow() + skewMs);
+      const hooks = recordingHooks();
+      start(q, { ...hooks, handler: async () => {} });
+      await waitFor(() => expect(hooks.outcomes()).toEqual(["done", "done"]));
+      const [waited, onTime] = hooks.started.map((e) => e.waitMs);
+      expect(waited).toBeGreaterThanOrEqual(300);
+      expect(waited).toBeLessThan(1000);
+      expect(onTime).toBeLessThan(200);
+    },
+  );
+
+  it("reports lost when another worker took the item", async () => {
+    const q = queue({ leaseMs: 50 });
+    await add(q, "x");
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const hooks = recordingHooks();
+    const { worker } = start(q, { ...hooks, handler: () => gate });
+    await waitFor(() => expect(worker.active).toBe(1));
+    await steal(q);
+    release();
+    await waitFor(() => expect(hooks.outcomes()).toEqual(["lost"]));
+    expect(hooks.settled[0].error).toBeUndefined();
+  });
+
+  it.each([
+    ["retry", new Error("boom")],
+    ["defer", new GroupedDefer(0)],
+  ])(
+    "reports lost with the handler's error when the %s finds the item taken",
+    async (_, thrown) => {
+      const q = queue({ leaseMs: 50 });
+      await add(q, "x");
+      const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+      const hooks = recordingHooks();
+      const { worker } = start(q, {
+        ...hooks,
+        handler: async () => {
+          await gate;
+          throw thrown;
+        },
+      });
+      await waitFor(() => expect(worker.active).toBe(1));
+      await steal(q);
+      release();
+      await waitFor(() => expect(hooks.outcomes()).toEqual(["lost"]));
+      expect(hooks.settled[0].error).toBe(thrown);
+    },
+  );
+
+  it("reports lost with Valkey's error when the bookkeeping fails", async () => {
+    const q = queue({ leaseMs: 200 });
+    await add(q, "x");
+    const connectionLost = new Error("connection lost");
+    vi.spyOn(q, "ackAndPoll").mockRejectedValueOnce(connectionLost);
+    const hooks = recordingHooks();
+    start(q, { ...hooks, idleWaitSeconds: 0.2, handler: async () => {} });
+    await waitFor(() => expect(hooks.outcomes()).toEqual(["lost", "done"]));
+    expect(hooks.settled[0].error).toBe(connectionLost);
+  });
+
+  it("reports the outcome of an item that finishes while the worker stops", async () => {
+    const q = queue();
+    await add(q, "x");
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const hooks = recordingHooks();
+    const { worker, stop: stopWorker } = start(q, { ...hooks, handler: () => gate });
+    await waitFor(() => expect(worker.active).toBe(1));
+    const stopped = stopWorker();
+    release();
+    await stopped;
+    expect(hooks.outcomes()).toEqual(["done"]);
+    expect(await q.has("x")).toBe(false);
+  });
+
+  it("logs a hook that throws or rejects and still finishes the item", async () => {
+    const q = queue();
+    await add(q, "x");
+    const { log } = start(q, {
+      onStart: () => {
+        throw new Error("bad hook");
+      },
+      // oxlint-disable-next-line typescript/no-misused-promises -- an async hook must not leave a rejection unhandled
+      onSettled: async () => {
+        throw new Error("bad async hook");
+      },
+      handler: async () => {},
+    });
+    await waitFor(() =>
+      expect(log.messages()).toEqual([
+        "grouped onStart hook failed",
+        "grouped onSettled hook failed",
+      ]),
+    );
+    for (const message of log.messages()) {
+      expect(log.fieldsOf(message)).toMatchObject({ itemId: "x", group: "g" });
+    }
+    expect(await q.has("x")).toBe(false);
+    expect((await q.stats()).counters).toMatchObject({ done: 1, dropped: 0, retried: 0 });
+  });
+});
+
+function throwing(error: Error): () => never {
+  return () => {
+    throw error;
+  };
+}
+
+describe("combineHooks", () => {
+  const event = { item: { id: "x" } as GroupedItem, waitMs: 0 };
+
+  it("runs every set in order, skipping the hooks a set lacks", () => {
+    const calls: Array<string> = [];
+    const hooks = combineHooks(
+      { onStart: () => calls.push("a.start") },
+      { onSettled: () => calls.push("b.settled") },
+      { onStart: () => calls.push("c.start"), onSettled: () => calls.push("c.settled") },
+    );
+    hooks.onStart(event);
+    hooks.onSettled({ ...event, outcome: "done", runMs: 0 });
+    expect(calls).toEqual(["a.start", "c.start", "b.settled", "c.settled"]);
+  });
+
+  it("runs the rest when one set throws, then rethrows", () => {
+    const first = new Error("first");
+    const second = new Error("second");
+    const calls: Array<string> = [];
+    const one = combineHooks({ onStart: throwing(first) }, { onStart: () => calls.push("b") });
+    expect(() => one.onStart(event)).toThrow(first);
+    expect(calls).toEqual(["b"]);
+    const both = combineHooks({ onStart: throwing(first) }, { onStart: throwing(second) });
+    expect(() => both.onStart(event)).toThrow(expect.objectContaining({ errors: [first, second] }));
   });
 });

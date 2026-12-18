@@ -29,7 +29,7 @@ engine: ~600 lines of TS and Lua, with `ioredis` as the only dependency.
 pnpm add @jacksonserafim/fairqueue@beta ioredis
 ```
 
-Node 22+, Redis 6.2+ or Valkey, no cluster mode. Before production:
+Node 22+, Redis 6.2+ or Valkey, standalone or in cluster mode. Before production:
 [Going to production](docs/production.md) and
 [Where to host Valkey](docs/hosting.md). An agent wiring the queue
 into a project starts with [AGENTS.md](AGENTS.md).
@@ -53,6 +53,10 @@ const queue = new GroupedQueue(redis, {
 });
 
 await queue.add({ id: "msg-1", group: "phone-1", sub: "conversation-9", payload: "{}" });
+// bulk producers (a campaign, a backfill): one script run per 500 items
+await queue.addMany(
+  messages.map((m) => ({ id: m.id, group: m.phone, sub: m.conv, payload: m.id })),
+);
 
 const worker = startGroupedWorker({
   queue,
@@ -73,7 +77,23 @@ await worker.stop();
 `oldestAwaitingMs` and `groups`, read from counters kept up to date by every operation,
 without scanning the queue, and `counters`: `done`, `dropped`, `retried`, `deferred`,
 `reaped` and `stale`, which only grow (the Prometheus counter format; the
-rate is the derivative).
+rate is the derivative), and `deadLetters`, how many dropped items the dead
+letter set holds now. `paused` and `pausedAll` say what
+[pause](#pausing-a-group-or-the-queue) holds.
+
+`queue.get(id)` returns one item with its state (`awaiting`, `deferred`, or
+`inflight` with `leaseEndsAt`), or `null` once it left the queue;
+`queue.list(state, { cursor, limit })` pages through the items in one state,
+at most 1000 per call:
+
+```ts
+let cursor: string | null = null;
+do {
+  const page = await queue.list("inflight", { cursor, limit: 100 });
+  for (const item of page.items) console.log(item.id, item.group, item.leaseEndsAt);
+  cursor = page.cursor;
+} while (cursor !== null);
+```
 
 ## How the worker waits
 
@@ -133,19 +153,39 @@ service only to back off afterwards. A `429` with `Retry-After` becomes
 `throw new GroupedDefer(ms)`: the item goes back to the queue without spending an
 attempt.
 
-Missing: there is no circuit breaker. If the service goes down, each item spends its
-attempts on its own. The `pause(group, until)` planned in [Status](#status) is
-what would stop the whole group at once.
+When the service goes down, `queue.pause(group, untilMs)` stops the whole group
+at once instead of letting each item spend its attempts on its own; see
+[Pausing a group or the queue](#pausing-a-group-or-the-queue). The breaker
+itself (when to open, when to probe) is yours: fairqueue gives the brake.
 
 ### Dead letter queue (DLQ)
 
-**Not covered.** An item that runs out of attempts (or that `isTerminal`
-rejects) leaves the queue **deleted, payload included**. What remains is the log
-(`grouped item dropped`, with the id, the attempts and the error) and the
-`dropped` counter. There is nowhere to inspect the item afterwards and no way to reprocess it. Until
-there is a DLQ, whoever needs this writes the item to their own database before
-giving up: in the handler, upon recognizing the last attempt
-(`item.attempts + 1 >= maxAttempts`).
+**Covered.** An item that runs out of attempts, that `isTerminal` rejects, or
+whose lease expires on its last attempt (`reap`) leaves the queue for the dead
+letter set, with its payload, group, sub, attempts, when it was dropped, the
+reason (`attempts`, `terminal` or `reaped`) and the last error as a short
+`name: message` string, cut to 200 characters. The `dropped` counter counts
+it as before.
+
+```ts
+const page = await queue.listDropped({ cursor: null, limit: 100 }); // oldest drop first
+for (const dead of page.items) console.log(dead.id, dead.reason, dead.error);
+await queue.retryDropped("msg-42"); // back to the queue as a new arrival, attempts reset
+await queue.purgeDropped({ olderThanMs: 24 * 3600 * 1000 }); // returns how many it deleted
+```
+
+`retryDropped` returns `false` for an id that is not in the set, and throws
+if an item with that id was added again meanwhile: `add` is idempotent by
+id, so the two can't both be in the queue. A new drop of the same id
+replaces its dead letter.
+
+The set is capped, because Valkey runs `noeviction` and a failure storm must
+not fill it: `deadLetter: { maxCount, maxAgeMs }` on the queue, by default
+10,000 items and 7 days. Each drop trims the oldest past either cap, a few at
+a time, and so does each `reap` interval, so the age cap holds without new
+drops. `deadLetter: false` deletes a dropped item, payload included, as
+before. The dead letters keep the payload and an error message: see
+"Sensitive data" in [Going to production](docs/production.md).
 
 ### Stalled jobs: the worker died mid-job
 
@@ -178,18 +218,68 @@ more attempt and, when the lease expires on the last one, drops it (`dropped`).
 - **pending:** `awaiting` (ready), `deferred` (deferred), `inflight` (in
   flight), `groups` (groups with work) and `oldestAwaitingMs` (how long
   the oldest one has been waiting, the queue's lag);
+- **held:** `paused` (groups paused by `pause`) and `pausedAll` (`pauseAll`
+  in effect);
 - **failing:** the `retried`, `dropped`, `reaped` and `stale` counters, which
   only grow, along with `done` and `deferred`. The rate is the derivative, as with a
-  Prometheus counter.
+  Prometheus counter. `deadLetters` is how many dropped items are kept now
+  (`queue.listDropped` lists them).
 
 The worker logs each retry, drop, lost lease and stuck connection through the
 `log` it receives (a `pino` works).
 
-Missing: nothing measures **slowness**: there is no handler duration or histogram.
-Whoever needs it measures inside the handler. The numbers are also for the whole
-queue, with no per-group breakdown; finding out which tenant is behind takes
-a manual query. There is no ready-made exporter: `stats()` is what a metrics
-endpoint would read.
+To look at single items, without reading keys by hand: `queue.get(id)` gives the
+item (payload, group, sub, attempts, `enqueuedAt`, `readyAt`) and its state,
+decided by the server's clock: `awaiting`, `deferred`, or `inflight` with the
+lease end. `queue.list(state, { cursor, limit })` pages through one state in
+score order (ready at, or lease end), read-only and at most 1000 items per call.
+It is a live view, not a snapshot: an item that changes state between two pages
+may be missed or seen twice.
+
+**Which group is behind:** `queue.groupsWaiting(n)` returns up to `n` groups
+that have waited longest for their turn, longest first, each as
+`{ group, waitingMs, state }`. It reads the `ready` zset against Valkey's
+clock in O(log G + n), so it is cheap enough to export next to `stats()`:
+
+- `state: "ready"`: the group has an item due and waits for a worker;
+  `waitingMs` is how long. A group stuck here means too few workers.
+- `state: "rate-limited"`: the group waits for its bucket's next token;
+  `waitingMs` is the time until that token. A group stuck here means its
+  rate is too low for what it receives.
+- `state: "paused"`: someone called `pause`; `waitingMs` is the time until
+  it ends, `-1` when it lasts until `resume`. Paused groups come after the
+  others. `pauseAll` doesn't change the states: read `stats().pausedAll`.
+
+It measures the wait for a **turn**, not the age of the group's oldest item:
+a group served a moment ago shows a short wait even with an old backlog
+behind it. Groups with everything in flight, or with only deferred items
+(a delay, a backoff), are not waiting for a turn and don't appear. A group
+shows as `rate-limited` once a `claim` has found its bucket empty.
+
+**Slow:** the worker's `onStart` and `onSettled` hooks measure each item.
+`waitMs` is how long the item waited ready, from `readyAt` to its claim, both
+on Valkey's clock, so a worker whose clock is off still reports it right.
+`runMs` is the handler's duration. `onSettled` fires exactly once per handler
+run, with the outcome: `done`, `retried`, `deferred`, `dropped`, or `lost` (the
+lease passed to another worker, or Valkey failed the bookkeeping).
+
+```ts
+startGroupedWorker({
+  // ...
+  onSettled: ({ item, outcome, waitMs, runMs }) => {
+    waitHistogram.observe({ outcome }, waitMs);
+    runHistogram.observe({ outcome }, runMs);
+  },
+});
+```
+
+Hooks are synchronous and run on the item's path, so keep them cheap; one that
+throws is logged and doesn't change the item's outcome. `combineHooks(mine,
+adapter)` runs several sets.
+
+Missing: apart from `groupsWaiting`, the numbers are for the whole queue, and
+`list` does not filter by group. There is no ready-made exporter: `stats()`,
+`groupsWaiting()` and the hooks are what a metrics endpoint would read.
 
 ## Examples
 
@@ -255,6 +345,41 @@ for (const s of slices) await queues[s.name].setGroupRate(phone, s);
 Example 7 is that loop: a phone number's limit comes from outside, is divided and
 applied, and the phone number's throughput changes the next second.
 
+## Pausing a group or the queue
+
+The operator's brake and the base for a circuit breaker: when the service
+behind a group is down, pause the group instead of letting each item spend
+its attempts.
+
+```ts
+await queue.pause("phone-a", Date.now() + 60_000); // back on its own in a minute
+await queue.pause("phone-b"); // until resume
+await queue.resume("phone-b"); // true if it was paused
+
+await queue.pauseAll(); // the whole queue, until resumeAll (or pauseAll(untilMs))
+await queue.resumeAll();
+```
+
+- `claim` skips a paused group without spending its bucket's tokens; the
+  other groups keep flowing. Items in flight finish normally and their
+  leases are untouched; `add` still queues, and `get`/`list` show the items
+  as `awaiting`.
+- `untilMs` is epoch ms on Valkey's clock. The group comes back on its own
+  then, and an idle worker wakes for it: no operator, no poll interval.
+  `resume`, `resumeAll` and a pause whose `untilMs` already passed wake an
+  idle worker at once.
+- On resume, the group re-enters the rotation at its oldest due item, so
+  the group that waited through the pause is served first.
+- Pausing again replaces the end. `pauseAll` and a group's own pause are
+  independent: `resumeAll` leaves paused groups paused.
+- `oldestAwaitingMs` keeps counting a paused group's items: it is the
+  queue's lag, and a pause is lag. `groupsWaiting` names those groups with
+  `state: "paused"`.
+
+The cost: `claim` reads one key per call for `pauseAll`, and scheduling a
+group (an `add`, a retry, the next item of an ordered subgroup) reads its
+pause, one O(1) lookup. `claim` never scans the paused groups.
+
 ## Sizing the burst
 
 The burst is the size of the bucket: how many tokens it holds while idle. The worker
@@ -295,10 +420,11 @@ Details and the key model in [`src/lua/README.md`](src/lua/README.md).
 
 ## Performance
 
-`pnpm bench <label> [scenario…]` (`bench/load.ts`) starts worker
-processes against an empty Valkey and measures, from outside, throughput, scripts per item, Valkey
-CPU, deferred-item delay, order and per-group rate. Median of three
-alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 processes × 64 slots:
+`pnpm bench` ([`bench/`](bench/README.md)) starts worker
+processes against an empty Valkey and measures, from outside, throughput, commands per item, Valkey
+and client CPU, latency from the due time, order and per-group rate, following
+[the methodology](bench/METHODOLOGY.md). The table below was measured with the previous
+harness: median of three alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 processes × 64 slots:
 
 | Scenario                           | Before (`d8b0b36`)      | Now                                      |
 | ---------------------------------- | ----------------------- | ---------------------------------------- |
@@ -309,11 +435,65 @@ alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 processes × 64 slots:
 | 256 idle slots, calls/s            | ~61                     | 0.8                                      |
 
 The cost shows up in draining the unordered queue: −14% throughput and +26% CPU
-per item, from the owner token, the counters and the rotation's microsecond
-clock. The number of commands per item is the same; what grew was the Lua
-around them. A deferred item costs ~4 scripts, versus 3.3 before: waking
+per item. A profile (#28) shows the owner token, the counters and the
+rotation's microsecond clock cost little; most of it is claiming one item per
+script (`ackAndPoll`) where `d8b0b36` claimed a batch per free slot set, so the
+claim's fixed cost is paid per item. #28 cut three commands per item, about
+6% of that CPU. A deferred item costs ~4 scripts, versus 3.3 before: waking
 at the right time is one more round trip than waking every 100 ms. The raw
-results are in `bench/results/`.
+results are in `bench/results/` (`before-*.json`, `after-*.json`).
+
+### Ceiling of one queue
+
+All of a queue's keys share one hash tag and every operation is a Lua script, so one queue runs on
+one Valkey core however many workers it has. `pnpm bench --sweep-workers` adds worker processes
+(64 slots each) to `drain-unordered` until the median throughput grows less than 5% over the best
+step so far.
+
+**Laptop placeholder**, until the reference runner (#7) measures it: M5 Pro, Valkey 8 in Docker
+with other containers running, no pinning, no calibration baseline, 5 rounds per step, median
+(min–max). [Raw results](bench/results/2026-12-17-a8005cb/).
+
+| Worker processes × 64 | items/s             | Gain | Valkey CPU, % of one core |
+| --------------------- | ------------------- | ---- | ------------------------- |
+| 1                     | 28.2k (27.5k–29.7k) | —    | 58%                       |
+| 2                     | 41.1k (38.1k–43.0k) | +46% | 81%                       |
+| **4**                 | 57.9k (52.7k–61.7k) | +41% | 92%                       |
+| 6                     | 53.9k (51.3k–61.3k) | −7%  | 95%                       |
+
+The ceiling here is about **58k items/s**, with Valkey's core at 92–95%: the server, not the
+workers, is the limit. The spread is wide (other containers shared the laptop), and the
+authoritative number comes from the reference runner:
+
+```bash
+BENCH_MACHINE=homelab-vm BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml \
+  run --rm bench --drivers fairqueue --workloads drain-unordered \
+  --sweep-workers 1,2,4,6,8,12,16,24 --rounds 5
+```
+
+Past the ceiling, split the queue into several names on separate Valkey instances, a group always
+in the same one: [Sharding a queue across names](docs/production.md#sharding-a-queue-across-names).
+
+### Producing in bulk: `addMany`
+
+`addMany` runs one script per chunk: `TIME` is read once and `wake` touched
+once for the whole chunk. 100k items into an ordered queue (1,000 groups,
+10,000 subgroups), from one connection, median of three rounds. Measured on
+a laptop (M5 Pro, Valkey 8 in Docker, other containers running); it will be
+redone on the reference runner:
+
+| Producer               | adds/s  | Valkey CPU / 1k adds | Script, mean | Longest script (`SLOWLOG`) |
+| ---------------------- | ------- | -------------------- | ------------ | -------------------------- |
+| `add`, one at a time   | 11.2k/s | 15.0 ms              | 10 µs        | 3.2 ms                     |
+| `add`, 64 in flight    | 87.4k/s | 8.8 ms               | 9 µs         | 0.6 ms                     |
+| `addMany`, chunk 100   | 214k/s  | 3.3 ms               | 0.3 ms       | 1.1 ms                     |
+| `addMany`, chunk 500   | 265k/s  | 3.0 ms               | 1.4 ms       | 2.5 ms                     |
+| `addMany`, chunk 1,000 | 285k/s  | 2.9 ms               | 2.7 ms       | 4.6 ms                     |
+| `addMany`, chunk 2,000 | 279k/s  | 3.0 ms               | 5.7 ms       | 8.3 ms                     |
+
+The chunk is 500: past it the CPU per add stays flat and each script only
+blocks Valkey longer. A list longer than that goes as several scripts, one
+after the other.
 
 ## Status
 
@@ -325,10 +505,4 @@ in the [CHANGELOG](CHANGELOG.md).
 
 Still missing:
 
-- `pause(group, until)`, for breaker and `Retry-After`;
-- DLQ: keep the dropped item with the last error, list and reprocess;
-- handler duration and per-group numbers in `stats()`;
-- cluster-mode client (ioredis `Cluster`);
-- Valkey outage tests (the process that dies with an item in flight,
-  shutdown with items in flight, the worker that loses the lease and the silent
-  blocking connection already have tests).
+- per-group numbers in `stats()`.

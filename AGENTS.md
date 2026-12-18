@@ -22,7 +22,9 @@ version can change the API. Before upgrading, read the
 **keys** requires draining the queue before the deploy.
 
 Requires Node 22+, `ioredis` 5 (peer dependency), and Redis 6.2+ or Valkey,
-without cluster mode.
+standalone or in cluster mode. In cluster mode, pass an ioredis `Cluster`
+wherever a `Redis` appears below, the blocking one included ("Cluster" in
+[docs/production.md](docs/production.md)).
 
 ## Wire it into a service
 
@@ -79,6 +81,11 @@ Each step ends in a state you can check.
    });
    ```
 
+   A bulk producer (a campaign, a backfill, a webhook with a batch) uses
+   `queue.addMany(items)`: the same rules per item, one script run per 500
+   items, and a `boolean[]` in input order. It is not all-or-nothing; on an
+   error, retry the whole list, since `add` is idempotent.
+
    In an HTTP route, the producer's client uses
    `new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 1 })`,
    so the route fails fast while Valkey is down.
@@ -105,9 +112,12 @@ Each step ends in a state you can check.
 
    In the handler: throwing = retry after `backoffMs`; `throw new
    GroupedDefer(ms)` = defer without spending an attempt (a `429` with
-   `Retry-After`); `isTerminal` = drop right away. A dropped item is
-   **gone**, payload included: if it must not disappear, save it to your
-   database when `item.attempts + 1 >= maxAttempts`, before rethrowing.
+   `Retry-After`); `isTerminal` = drop right away. A dropped item goes to
+   the dead letter set with its payload, the reason and the last error
+   (`name: message`): `queue.listDropped`, `queue.retryDropped(id)`,
+   `queue.purgeDropped`. It is capped (`deadLetter: { maxCount, maxAgeMs }`,
+   default 10,000 and 7 days), so if a dropped item must be kept longer than
+   that, save it to your database when `item.attempts + 1 >= maxAttempts`.
 
 5. **Shut down.** Done when SIGTERM waits for the items in flight:
 
@@ -120,7 +130,8 @@ Each step ends in a state you can check.
    ```
 
 6. **Observe.** Export `queue.stats()` every 10–30 s; alert on
-   `oldestAwaitingMs` and on the rate of `counters.dropped`.
+   `oldestAwaitingMs` and on the rate of `counters.dropped`; `deadLetters`
+   is how many dropped items wait in the dead letter set.
 
 The integration is ready when all six steps hold and every item of the
 "Short checklist" in [docs/production.md](docs/production.md) is ticked.
@@ -138,5 +149,19 @@ The integration is ready when all six steps hold and every item of the
   `payload`, example 5.
 - **Burst size**: `burst ≥ ceil(ratePerSecond × 0.01) + 1` ("Sizing the
   burst" in the README).
-- **What does not exist yet** (DLQ, `pause`, cluster, priority, cron):
+- **Debugging a stuck item** without reading keys by hand: `queue.get(id)`
+  and `queue.list(state, { cursor, limit })`.
+- **One queue is not fast enough** (it runs on one Valkey core, ~58k
+  items/s on a laptop: "Ceiling of one queue" in the README): split it into
+  N names on separate instances, the shard picked by a stable hash of the
+  group. "Sharding a queue across names" in
+  [docs/production.md](docs/production.md).
+- **Inspecting or reprocessing dropped items**: `queue.listDropped`,
+  `queue.retryDropped(id)`, `queue.purgeDropped({ olderThanMs })`; "Dead
+  letter queue (DLQ)" in the README.
+- **Stopping a group while its service is down** (a breaker, an
+  operator's brake): `queue.pause(group, untilMs?)` / `resume`, or
+  `pauseAll` / `resumeAll` for the whole queue; "Pausing a group or the
+  queue" in the README.
+- **What does not exist yet** (priority, cron):
   "What the queue covers" and "Status" in the README.

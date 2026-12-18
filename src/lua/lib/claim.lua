@@ -1,9 +1,15 @@
 --- @include "common"
 
 -- `waiter`: a worker id arms the wait, '' waits without arming, nil = busy caller (no wait math).
-local function claim(want, lease, ordered, rate, burst, waiter)
-  local fine = fineNowMs()
+-- `fine`: the caller's `fineNowMs()`, so a script that already read `TIME` doesn't read it again.
+local function claim(want, lease, ordered, rate, burst, waiter, fine)
   local now = math.floor(fine)
+  -- One O(1) read per claim: a paused queue hands out nothing and says when to look again.
+  local pausedAllUntil = redis.call('GET', P .. 'paused-all')
+  if pausedAllUntil then
+    if pausedAllUntil == 'inf' then return { -1, now } end
+    return { math.max(0, tonumber(pausedAllUntil) - now), now }
+  end
   -- Groups served in this claim go to the back but stay eligible until its last step.
   local eligibleUntil = string.format('%.3f', fine + (want + 1) / 1000)
   local out = {}
@@ -30,12 +36,15 @@ local function claim(want, lease, ordered, rate, burst, waiter)
       redis.call('HSET', bucketKey, 't', tokens, 'at', now)
       redis.call('ZADD', P .. 'ready', now + math.ceil((1 - tokens) * 1000 / groupRate), g)
     else
-      local dueSub = redis.call('ZRANGEBYSCORE', P .. 'subs:' .. g, '-inf', now, 'LIMIT', 0, 1)
-      if #dueSub == 0 then
-        rescoreGroup(g, nil)
+      local subsKey = P .. 'subs:' .. g
+      -- The first two: the subgroup to serve and, if it leaves, the group's next head.
+      local head = redis.call('ZRANGE', subsKey, 0, 1, 'WITHSCORES')
+      if #head == 0 or tonumber(head[2]) > now then
+        placeGroup(g, head[2], nil)
       else
-        local s = dueSub[1]
+        local s = head[1]
         local sk = subKey(g, s)
+        local left = false
         local id
         if ordered == '1' then
           id = redis.call('LINDEX', sk, 0)
@@ -43,7 +52,7 @@ local function claim(want, lease, ordered, rate, burst, waiter)
           id = redis.call('LPOP', sk)
         end
         if not id then
-          redis.call('ZREM', P .. 'subs:' .. g, s)
+          left = true
         else
           local key = P .. 'item:' .. id
           local payload, attempts, enqueuedAt, notBefore, cost =
@@ -51,11 +60,9 @@ local function claim(want, lease, ordered, rate, burst, waiter)
           if not payload then
             if ordered == '1' then redis.call('LPOP', sk) end
             redis.call('ZREM', P .. 'enq', id)
-            if redis.call('LLEN', sk) == 0 then redis.call('ZREM', P .. 'subs:' .. g, s) end
+            left = redis.call('LLEN', sk) == 0
           else
-            if ordered == '1' or redis.call('LLEN', sk) == 0 then
-              redis.call('ZREM', P .. 'subs:' .. g, s)
-            end
+            left = ordered == '1' or redis.call('LLEN', sk) == 0
             local tk = nextToken(key)
             redis.call('ZADD', P .. 'inflight', now + lease, id)
             redis.call('ZREM', P .. 'enq', id)
@@ -74,7 +81,12 @@ local function claim(want, lease, ordered, rate, burst, waiter)
           end
         end
         step = step + 1
-        rescoreGroup(g, fine + step / 1000)
+        if left then
+          redis.call('ZREM', subsKey, s)
+          placeGroup(g, head[4], fine + step / 1000)
+        else
+          placeGroup(g, head[2], fine + step / 1000)
+        end
       end
     end
   end
@@ -93,6 +105,7 @@ local function claim(want, lease, ordered, rate, burst, waiter)
       end
     end
   end
+  table.insert(out, 1, now)
   table.insert(out, 1, waitMs)
   return out
 end

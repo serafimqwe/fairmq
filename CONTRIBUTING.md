@@ -72,7 +72,7 @@ line, two at most; when a comment explains _what_, rename instead.
 | `src/generated/` | Built from `src/lua/` by `pnpm lua`; never edit by hand                                |
 | `tests/`         | Tests against a real Valkey                                                            |
 | `examples/`      | Runnable examples, each one demonstrating a single behavior                            |
-| `bench/`         | The load benchmark (`pnpm bench`)                                                      |
+| `bench/`         | The benchmark, its own workspace package (`pnpm bench`, see `bench/README.md`)         |
 | `docs/`          | The guides and the documentation site                                                  |
 
 ### Changing a Lua script

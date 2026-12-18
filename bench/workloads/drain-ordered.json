@@ -1,0 +1,9 @@
+{
+  "key": "drain-ordered",
+  "title": "100k ordered items, 5,000 subgroups in 500 groups, 4 processes × 64",
+  "requires": ["ordered"],
+  "queue": { "ordered": true, "leaseMs": 30000 },
+  "workers": { "processes": 4, "concurrency": 64, "workMs": 1 },
+  "items": { "count": 100000, "groups": 500, "subs": 5000 },
+  "feed": { "mode": "backlog" }
+}

@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "workload": "drain-unordered-p2",
+  "title": "Ceiling sweep of drain-unordered: 2 processes × 64",
+  "driver": "fairqueue",
+  "driverVersion": "0.1.0-beta.1",
+  "round": 1,
+  "position": 1,
+  "scale": 1,
+  "supported": true,
+  "complete": true,
+  "workers": {
+    "processes": 2,
+    "concurrency": 64,
+    "workMs": 1,
+    "pinned": false
+  },
+  "produced": 100000,
+  "items": 100000,
+  "seconds": 2.625,
+  "wallSeconds": 2.725,
+  "throughput": 38096.49,
+  "addsPerSecond": 102749.61,
+  "valkey": {
+    "cpuMs": 2196.58,
+    "netBytes": 38015188,
+    "commands": 1700190,
+    "calls": {
+      "zrange": 100005,
+      "llen": 100000,
+      "hmget": 300000,
+      "del": 100000,
+      "zrem": 301000,
+      "script|load": 26,
+      "zadd": 199002,
+      "get": 5,
+      "eval": 4,
+      "bzpopmin": 1,
+      "hincrby": 200000,
+      "evalsha": 100001,
+      "time": 100005,
+      "zrangebyscore": 100131,
+      "lpop": 100000,
+      "client|setinfo": 8,
+      "client|id": 2
+    },
+    "cpuMsPer1k": 21.97,
+    "commandsPerItem": 17,
+    "scriptsPerItem": 1,
+    "netBytesPerItem": 380.15,
+    "cpuMsPerSecond": 806.07,
+    "commandsPerSecond": 623912.93,
+    "netBytesPerSecond": 13950303.98
+  },
+  "client": {
+    "cpuMs": 1448.87,
+    "cpuMsPer1k": 14.49,
+    "cpuMsPerSecond": 531.69
+  },
+  "latencyMs": {
+    "count": 100000,
+    "p50": 1878.015,
+    "p90": 2504.703,
+    "p99": 2627.583,
+    "p999": 2650.111,
+    "max": 2650.188,
+    "hdr": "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"
+  },
+  "earlyStarts": {
+    "count": 0,
+    "maxMs": 0
+  }
+}

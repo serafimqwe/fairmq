@@ -1,0 +1,118 @@
+{
+  "workload": "drain-unordered",
+  "driver": "fairqueue",
+  "minGain": 0.05,
+  "steps": [
+    {
+      "processes": 1,
+      "throughput": {
+        "median": 28201.43,
+        "min": 27463.16,
+        "max": 29740.59,
+        "flagged": false
+      },
+      "valkeyCpuPercent": {
+        "median": 57.935,
+        "min": 55.761,
+        "max": 61.687,
+        "flagged": true
+      },
+      "clientCpuMsPer1k": {
+        "median": 12.94,
+        "min": 12.46,
+        "max": 13.04,
+        "flagged": false
+      },
+      "incomplete": 0
+    },
+    {
+      "processes": 2,
+      "throughput": {
+        "median": 41077.7,
+        "min": 38096.49,
+        "max": 43024.71,
+        "flagged": true
+      },
+      "valkeyCpuPercent": {
+        "median": 80.878,
+        "min": 80.44500000000001,
+        "max": 81.856,
+        "flagged": false
+      },
+      "clientCpuMsPer1k": {
+        "median": 13.69,
+        "min": 13.27,
+        "max": 14.97,
+        "flagged": true
+      },
+      "incomplete": 0
+    },
+    {
+      "processes": 4,
+      "throughput": {
+        "median": 57898.04,
+        "min": 52660.94,
+        "max": 61691.05,
+        "flagged": true
+      },
+      "valkeyCpuPercent": {
+        "median": 91.923,
+        "min": 88.309,
+        "max": 94.45599999999999,
+        "flagged": false
+      },
+      "clientCpuMsPer1k": {
+        "median": 18.11,
+        "min": 17.18,
+        "max": 18.46,
+        "flagged": false
+      },
+      "incomplete": 0
+    },
+    {
+      "processes": 6,
+      "throughput": {
+        "median": 53851.61,
+        "min": 51282.65,
+        "max": 61268.09,
+        "flagged": true
+      },
+      "valkeyCpuPercent": {
+        "median": 94.635,
+        "min": 92.759,
+        "max": 96.714,
+        "flagged": false
+      },
+      "clientCpuMsPer1k": {
+        "median": 22.35,
+        "min": 21.03,
+        "max": 22.52,
+        "flagged": false
+      },
+      "incomplete": 0
+    }
+  ],
+  "best": {
+    "processes": 4,
+    "throughput": {
+      "median": 57898.04,
+      "min": 52660.94,
+      "max": 61691.05,
+      "flagged": true
+    },
+    "valkeyCpuPercent": {
+      "median": 91.923,
+      "min": 88.309,
+      "max": 94.45599999999999,
+      "flagged": false
+    },
+    "clientCpuMsPer1k": {
+      "median": 18.11,
+      "min": 17.18,
+      "max": 18.46,
+      "flagged": false
+    },
+    "incomplete": 0
+  },
+  "stoppedBy": "gain"
+}
