@@ -518,7 +518,7 @@ after the other.
 
 ## Status
 
-**Beta** (`0.1.0-beta.1`). Extracted from getbots' grouped queue engine, <!-- x-release-please-version -->
+**Beta** (`0.1.0-beta.2`). Extracted from getbots' grouped queue engine, <!-- x-release-please-version -->
 where it runs behind flags. Before putting it in production, read
 [Going to production](docs/production.md) and
 [Where to host Valkey](docs/hosting.md). What changes between versions is
