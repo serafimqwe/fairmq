@@ -110,12 +110,13 @@ describe("unordered queue with delays in a shared subgroup", () => {
   it("promotes more due items than one marker pop moves", async () => {
     const q = queue();
     await add(q, "ready");
+    // Long enough that the first delayed item isn't due yet on a slow runner after 150 adds.
     for (let i = 0; i < 150; i++) {
-      await add(q, `d${i}`, "s", 50);
+      await add(q, `d${i}`, "s", 1000);
     }
     expect(ids(await q.claim(10))).toEqual(["ready"]);
-    await sleep(80);
-    expect(await drain(q, 150, 2000)).toHaveLength(150);
+    await sleep(1100);
+    expect(await drain(q, 150, 3000)).toHaveLength(150);
   });
 
   it("does not hold the subgroup on a retry with backoff", async () => {
