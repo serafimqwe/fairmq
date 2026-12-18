@@ -248,6 +248,10 @@ max by (queue) (fairqueue_queue_dead_letters) > 9000
 Valkey's own memory (> 70% of `maxmemory`) comes from your Valkey exporter
 or provider, not from fairqueue.
 
+`queue.groupStats(group)` (one group's backlog and oldest wait) has no
+instrument: it answers about a group you already know, so call it when an
+alert fires, once `turn_wait` or `groupsWaiting(n)` points at the group.
+
 Queries that help when an alert fires:
 
 ```promql

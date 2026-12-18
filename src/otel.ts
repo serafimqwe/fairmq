@@ -6,13 +6,8 @@ import type {
   Observable,
   ObservableGauge,
 } from "@opentelemetry/api";
-import type {
-  GroupedCounters,
-  GroupedQueue,
-  GroupedQueueStats,
-  GroupWaiting,
-  GroupWaitingState,
-} from "./queue.js";
+import type { GroupWaiting, GroupWaitingState } from "./groups.js";
+import type { GroupedCounters, GroupedQueue, GroupedQueueStats } from "./queue.js";
 import type { GroupedWorkerHooks } from "./worker.js";
 
 /** Where a failed collection is reported; a `GroupedLogger` (a `pino`) fits. Default: OTel's `diag`. */
