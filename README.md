@@ -250,7 +250,8 @@ rolling deploy, workers still on a version without heartbeats are not listed
 or counted until they are replaced.
 
 To look at single items, without reading keys by hand: `queue.get(id)` gives the
-item (payload, group, sub, attempts, `enqueuedAt`, `readyAt`) and its state,
+item (payload, group, sub, attempts, `enqueuedAt`, `readyAt`, and `trace` when
+`add` received one) and its state,
 decided by the server's clock: `awaiting`, `deferred`, or `inflight` with the
 lease end. `queue.list(state, { cursor, limit })` pages through one state in
 score order (ready at, or lease end), read-only and at most 1000 items per call.
@@ -319,6 +320,9 @@ per group that enters the top N);
 `workerMetrics(queue, { meter, concurrency })` gives every worker hooks for
 item wait, duration and slots. The [metrics reference](docs/metrics.md) lists
 every instrument, its stability and the alerts in PromQL. No dashboards ship.
+For traces, `withTrace(input)` stores the producer's `traceparent` in the item,
+and `traceHooks(queue, { tracer })` traces each handler run as a consumer
+span linked to it ([Traces](docs/metrics.md#traces)).
 
 Missing: apart from `groupsWaiting`, `groupStats` and the optional
 `group_label`, the numbers are for the whole queue, and `list` does not filter by group.

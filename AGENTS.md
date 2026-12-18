@@ -137,7 +137,11 @@ Each step ends in a state you can check.
    `@opentelemetry/api`): `instrumentQueue(queue, { meter })` in exactly one
    process per queue, and `combineHooks(workerMetrics(queue, { meter,
    concurrency }), yourHooks)` in every worker. Instruments and PromQL
-   alerts: [docs/metrics.md](docs/metrics.md).
+   alerts: [docs/metrics.md](docs/metrics.md). To follow a message from
+   the request to the handler, wrap each `add` input in `withTrace(input)`
+   and give the worker `traceHooks(queue, { tracer })`: its hooks through
+   `combineHooks`, and `handler: tracing.wrap(handler)` ("Traces" in the
+   same doc).
 
 The integration is ready when all six steps hold and every item of the
 "Short checklist" in [docs/production.md](docs/production.md) is ticked.
