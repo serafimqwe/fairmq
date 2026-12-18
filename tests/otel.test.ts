@@ -132,6 +132,7 @@ describe("instrumentQueue", () => {
       ["fairqueue.queue.paused", ""],
       ["fairqueue.queue.dead_letters", "{item}"],
       ["fairqueue.queue.workers", "{worker}"],
+      ["fairqueue.queue.schedules", "{schedule}"],
     ]) {
       expect(all.get(name)?.descriptor.unit).toBe(unit);
       expect(points(all, name)).toEqual([{ value: 0, attributes: { queue: "q" } }]);
@@ -161,6 +162,22 @@ describe("instrumentQueue", () => {
     ]);
     await q.removeWorker("w1");
     expect(points(await collect(), "fairqueue.queue.workers")).toEqual([
+      { value: 1, attributes: { queue: "q" } },
+    ]);
+  });
+
+  it("exports the schedules from stats()", async () => {
+    const q = queue();
+    const item = { group: "g", payload: "" };
+    await q.schedule("a", { every: { ms: 600_000 }, item });
+    await q.schedule("b", { every: { ms: 600_000 }, item });
+    const { meter, collect } = metrics();
+    instrumentQueue(q, { meter });
+    expect(points(await collect(), "fairqueue.queue.schedules")).toEqual([
+      { value: 2, attributes: { queue: "q" } },
+    ]);
+    await q.unschedule("a");
+    expect(points(await collect(), "fairqueue.queue.schedules")).toEqual([
       { value: 1, attributes: { queue: "q" } },
     ]);
   });
