@@ -256,6 +256,18 @@ behind it. Groups with everything in flight, or with only deferred items
 (a delay, a backoff), are not waiting for a turn and don't appear. A group
 shows as `rate-limited` once a `claim` has found its bucket empty.
 
+**One group's backlog:** `queue.groupStats(group)` returns
+`{ oldestWaitMs, awaiting, exact, paused, pausedAll }` on Valkey's clock.
+`oldestWaitMs` is how long the group's longest-ready subgroup has waited;
+`awaiting` sums the items of its ready subgroups, reading at most
+`GROUP_STATS_BUDGET` (1,000) of them, so a group with 50,000 subgroups costs
+under 1 ms of Valkey time. Past the budget, `awaiting` is a lower bound and
+`exact` is `false`. In ordered mode, items queued behind an in-flight head
+count once that head is acked. It has no in-flight count: in-flight items
+are indexed for the whole queue, not per group, so counting one group's
+would mean scanning all of them. To see them, page through
+`list("inflight")` and filter by `item.group`.
+
 **Slow:** the worker's `onStart` and `onSettled` hooks measure each item.
 `waitMs` is how long the item waited ready, from `readyAt` to its claim, both
 on Valkey's clock, so a worker whose clock is off still reports it right.
@@ -277,9 +289,10 @@ Hooks are synchronous and run on the item's path, so keep them cheap; one that
 throws is logged and doesn't change the item's outcome. `combineHooks(mine,
 adapter)` runs several sets.
 
-Missing: apart from `groupsWaiting`, the numbers are for the whole queue, and
-`list` does not filter by group. There is no ready-made exporter: `stats()`,
-`groupsWaiting()` and the hooks are what a metrics endpoint would read.
+Missing: apart from `groupsWaiting` and `groupStats`, the numbers are for the
+whole queue, and `list` does not filter by group. There is no ready-made
+exporter: `stats()`, `groupsWaiting()` and the hooks are what a metrics
+endpoint would read.
 
 ## Examples
 

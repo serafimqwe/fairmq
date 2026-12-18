@@ -39,6 +39,7 @@ describe("lua build", () => {
       "gqResume",
       "gqPauseAll",
       "gqResumeAll",
+      "gqGroupStats",
     ];
     expect(
       Object.values(SCRIPTS)

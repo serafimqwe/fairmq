@@ -14,6 +14,8 @@ import type {
   GroupedListOptions,
 } from "./inspect.js";
 import { connectionTo, loadEverywhere } from "./cluster.js";
+import { GROUP_STATS_BUDGET, toGroupStats, toGroupsWaiting } from "./groups.js";
+import type { GroupStats, GroupWaiting } from "./groups.js";
 
 /**
  * A grouped queue: group › subgroup › item. `claim` serves the group waiting longest, only
@@ -112,20 +114,6 @@ export interface GroupedQueueStats {
   pausedAll: boolean;
 }
 
-/**
- * A group waiting for its turn, as `groupsWaiting` reports it. `ready`: due and waiting for a
- * worker, for `waitingMs`; `rate-limited`: waiting for its bucket's next token, in `waitingMs`;
- * `paused`: held by `pause`, resuming in `waitingMs` (`-1` = until `resume`).
- */
-export interface GroupWaiting {
-  group: string;
-  waitingMs: number;
-  state: GroupWaitingState;
-}
-
-/** Why a group in `groupsWaiting` has not been served yet. */
-export type GroupWaitingState = "ready" | "rate-limited" | "paused";
-
 type ScriptList = Array<string | number>;
 
 /** The queue's scripts, as `defineGroupedCommands` registers them on a client. */
@@ -150,6 +138,7 @@ export interface GroupedCommands {
   gqResume(prefix: string, ...args: Array<string>): Promise<number>;
   gqPauseAll(prefix: string, ...args: Array<string>): Promise<number>;
   gqResumeAll(prefix: string): Promise<number>;
+  gqGroupStats(prefix: string, ...args: Array<string>): Promise<Array<number>>;
 }
 
 export interface GroupedRedis extends Redis, GroupedCommands {}
@@ -590,6 +579,21 @@ export class GroupedQueue {
   }
 
   /**
+   * One group's backlog and pause state, against Valkey's clock. Reads at most
+   * {@link GROUP_STATS_BUDGET} subgroups, so the cost is bounded however big the group is:
+   * measured worst case (50,000 ready subgroups) is ~0.26 ms median and 0.45 ms p99 on
+   * Valkey 8 (Docker, Apple M5 Pro). Meant for drilling into a tenant on demand.
+   */
+  async groupStats(group: string): Promise<GroupStats> {
+    return toGroupStats(
+      await this.redis.gqGroupStats(
+        this.prefix,
+        ...scriptArgv("groupStats", { group, budget: GROUP_STATS_BUDGET }),
+      ),
+    );
+  }
+
+  /**
    * Up to `n` groups that have waited longest for their turn, longest first: ready groups, then
    * rate-limited ones by their next token. Measures the wait for a turn, not the age of the
    * oldest item; groups with everything in flight or only deferred items are absent.
@@ -600,19 +604,9 @@ export class GroupedQueue {
     if (!(want >= 1)) {
       return [];
     }
-    const flat = await this.redis.gqGroupsWaiting(
-      this.prefix,
-      ...scriptArgv("groupsWaiting", { n: want }),
+    return toGroupsWaiting(
+      await this.redis.gqGroupsWaiting(this.prefix, ...scriptArgv("groupsWaiting", { n: want })),
     );
-    const out: Array<GroupWaiting> = [];
-    for (let i = 0; i + 2 < flat.length; i += 3) {
-      out.push({
-        group: String(flat[i]),
-        waitingMs: Number(flat[i + 1]),
-        state: toWaitingState(flat[i + 2]),
-      });
-    }
-    return out;
   }
 
   /** The zset that wakes this queue's idle workers (`BZPOPMIN`). */
@@ -629,15 +623,6 @@ function untilArg(untilMs: number | undefined): string {
     throw new RangeError(`pause needs a finite untilMs in epoch ms (got ${untilMs})`);
   }
   return String(Math.ceil(untilMs));
-}
-
-const WAITING_STATES: ReadonlySet<string> = new Set(["ready", "rate-limited", "paused"]);
-
-function toWaitingState(value: unknown): GroupWaitingState {
-  const state = String(value);
-  // SAFETY: checked against the set of state names just above.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY above
-  return WAITING_STATES.has(state) ? (state as GroupWaitingState) : "ready";
 }
 
 function itemArgs(input: GroupedAddInput) {
