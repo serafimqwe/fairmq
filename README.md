@@ -79,7 +79,8 @@ without scanning the queue, and `counters`: `done`, `dropped`, `retried`, `defer
 `reaped` and `stale`, which only grow (the Prometheus counter format; the
 rate is the derivative), and `deadLetters`, how many dropped items the dead
 letter set holds now. `paused` and `pausedAll` say what
-[pause](#pausing-a-group-or-the-queue) holds.
+[pause](#pausing-a-group-or-the-queue) holds, and `workers` how many
+workers are alive ([below](#observability-pending-failing-slow)).
 
 `queue.get(id)` returns one item with its state (`awaiting`, `deferred`, or
 `inflight` with `leaseEndsAt`), or `null` once it left the queue;
@@ -227,6 +228,18 @@ more attempt and, when the lease expires on the last one, drops it (`dropped`).
 
 The worker logs each retry, drop, lost lease and stuck connection through the
 `log` it receives (a `pino` works).
+
+**Who is consuming:** `queue.workers()` lists the live workers, oldest
+first, each as `{ id, host, pid, concurrency, busy, startedAt, lastSeenMs }`
+(`busy`: items in flight at the last heartbeat; `id` is `worker.id`).
+`stats().workers` is the live count, in O(log W). Each worker sends a
+heartbeat with its lease renewal, every `max(1 s, leaseMs / 3)`, in the
+same script call, so a busy worker pays no extra round trip and an idle one
+one call per interval. `worker.stop()` unlists the worker at once; a worker
+that is killed or frozen drops out after three missed heartbeats
+(`max(3 s, ~leaseMs)`). All the times are Valkey's, so a worker with a wrong
+clock still reports right. Each live worker costs one zset member and one
+small hash, both expiring on their own, so a dead worker leaves nothing behind.
 
 To look at single items, without reading keys by hand: `queue.get(id)` gives the
 item (payload, group, sub, attempts, `enqueuedAt`, `readyAt`) and its state,

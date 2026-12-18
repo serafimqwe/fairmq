@@ -269,15 +269,16 @@ OpenTelemetry adapter (`@jacksonserafim/fairqueue/otel`) does it for you; the
 [metrics reference](metrics.md) lists its instruments and has these alerts
 in PromQL. Alerts worth having:
 
-| Signal             | Alert when                                     | Usually means                                                         |
-| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------- |
-| `oldestAwaitingMs` | exceeds the SLA (e.g. 60 s for conversations)  | worker stopped, too few workers, or group rate too low                |
-| `dropped` rate     | > 0 sustained                                  | external service refusing, bad payload, item that crashes the process |
-| `reaped` rate      | > 0 sustained                                  | processes dying with items in flight (OOM, deploy without `stop`)     |
-| `stale` rate       | > 0                                            | short lease or blocked event loop                                     |
-| `deadLetters`      | near `deadLetter.maxCount`                     | drops outpace triage: the oldest dead letters are being trimmed       |
-| `inflight`         | near `processes × concurrency` for a long time | slow handler: more workers or more concurrency                        |
-| Valkey memory      | > 70% of `maxmemory`                           | backlog; `add` is going to fail with OOM                              |
+| Signal             | Alert when                                             | Usually means                                                         |
+| ------------------ | ------------------------------------------------------ | --------------------------------------------------------------------- |
+| `oldestAwaitingMs` | exceeds the SLA (e.g. 60 s for conversations)          | worker stopped, too few workers, or group rate too low                |
+| `dropped` rate     | > 0 sustained                                          | external service refusing, bad payload, item that crashes the process |
+| `reaped` rate      | > 0 sustained                                          | processes dying with items in flight (OOM, deploy without `stop`)     |
+| `stale` rate       | > 0                                                    | short lease or blocked event loop                                     |
+| `deadLetters`      | near `deadLetter.maxCount`                             | drops outpace triage: the oldest dead letters are being trimmed       |
+| `inflight`         | near `processes × concurrency` for a long time         | slow handler: more workers or more concurrency                        |
+| `workers`          | 0 for longer than a deploy, or below the count you run | no live worker: crashed, scaled to zero, or can't reach Valkey        |
+| Valkey memory      | > 70% of `maxmemory`                                   | backlog; `add` is going to fail with OOM                              |
 
 When `oldestAwaitingMs` fires, `queue.groupsWaiting(10)` names the groups
 behind and whether they wait for a worker (`ready`), for their rate
@@ -289,6 +290,13 @@ To drill into one of those groups, `queue.groupStats(group)` gives its
 `oldestWaitMs`, its `awaiting` count and whether it or the queue is paused.
 It reads at most 1,000 subgroups (under 1 ms of Valkey time), so call it on
 demand for a suspect group, not in a loop over every group.
+
+"No live workers" catches the stopped consumer before the backlog does:
+`stats().workers` counts the workers with a heartbeat in their last three
+renewal intervals (`max(3 s, ~leaseMs)`), so a killed worker leaves the count
+about one lease after it dies, and `queue.workers()` says which host and
+pid are missing. Only workers send heartbeats: a producer-only process never
+counts.
 
 ### Emergency brake and circuit breaker
 
@@ -448,7 +456,8 @@ blocking connection per shard. Check `maxclients` on each instance.
 - [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs` < orchestrator deadline
 - [ ] Handler idempotent by `item.id`
 - [ ] `deadLetter` caps sized for the memory budget, or the item stored on the last attempt if it must outlive them
-- [ ] `stats()` exported (`instrumentQueue` in one process), alerts on delay
-      and on `dropped` (with `paused` and `pausedAll` next to the delay)
+- [ ] `stats()` exported (`instrumentQueue` in one process), alerts on delay,
+      on `dropped` (with `paused` and `pausedAll` next to the delay) and on
+      `workers` at 0
 - [ ] TLS and password on Valkey; ids in the payload, not personal data
 - [ ] If one queue is past its ceiling: shards on separate instances, picked by a stable hash of the group
