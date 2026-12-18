@@ -342,6 +342,17 @@ describe("schedule", () => {
     expect(await q.listSchedules()).toEqual([]);
   });
 
+  it("puts each schedule's runs in a subgroup of their own unless the caller names one", async () => {
+    const q = queue();
+    const own = await q.schedule("own", {
+      every: { ms: 600_000 },
+      item: { group: "g", payload: "" },
+    });
+    const named = await q.schedule("named", { every: { ms: 600_000 }, item: report });
+    expect(await q.get(`own:${own}`)).toMatchObject({ group: "g", sub: "schedule:own" });
+    expect(await q.get(`named:${named}`)).toMatchObject({ sub: "daily" });
+  });
+
   it("lists every schedule across pages, next run first", async () => {
     const q = queue();
     for (let i = 0; i < 1005; i++) {

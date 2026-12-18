@@ -430,7 +430,7 @@ interval in ms.
 ```ts
 await queue.schedule("daily-report", {
   every: { cron: "0 9 * * *", tz: "America/Sao_Paulo" }, // or { ms: 300_000 }
-  item: { group: "reports", sub: "daily-report", payload: "{}" },
+  item: { group: "reports", payload: "{}" }, // sub defaults to "schedule:daily-report"
 });
 await queue.listSchedules(); // [{ key, every, nextRunAt, lastRunAt }]
 await queue.unschedule("daily-report"); // true if it existed
@@ -459,9 +459,12 @@ await queue.unschedule("daily-report"); // true if it existed
   nothing. `tz` is an IANA time zone, `UTC` by default. Across a daylight
   saving change, a time that doesn't exist that day fires an hour later, and
   a time that happens twice fires once. A 6-field rule has seconds.
-- **Give the schedule a `sub` of its own.** The pending run sits in its
-  subgroup until its time: in an ordered queue it holds back the items queued
-  behind it, and in an unordered one the subgroup's other items can make it run early.
+- **Each schedule gets a subgroup of its own** by default,
+  `schedule:<key>`. A pending run sits in its subgroup until its time: in an
+  ordered queue it would hold back the items queued behind it, and in an
+  unordered one a ready item in the same subgroup makes it run early
+  (#57). Pass `item.sub` only to put runs in a subgroup on purpose, e.g. to
+  order them with other work.
 - A consumer that claims with `queue.claim` instead of `startGroupedWorker`
   calls `queue.startScheduledRun(item)` before the handler and skips the item
   unless it returns `run`; without that, the schedule stops after this run.

@@ -11,7 +11,11 @@ export type GroupedScheduleEvery = { cron: string; tz?: string } | { ms: number 
 /** The item each run adds; the run's id is `<key>:<run time>`. */
 export interface GroupedScheduleItem {
   group: string;
-  sub: string;
+  /**
+   * Default `schedule:<key>`, a subgroup of the schedule's own: a pending run shares it with no
+   * other item, so it neither holds back an ordered subgroup nor runs early in an unordered one.
+   */
+  sub?: string;
   payload: string;
   /** Tokens the run spends from the group's bucket (default 1). */
   cost?: number;
@@ -104,6 +108,10 @@ export function checkedEvery(every: GroupedScheduleEvery): GroupedScheduleEvery 
   return { cron: every.cron, tz };
 }
 
+function scheduleSub(key: string): string {
+  return `schedule:${key}`;
+}
+
 function parseEvery(rule: string): GroupedScheduleEvery {
   // SAFETY: only `schedule` writes the rule, from `checkedEvery`.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY above
@@ -131,7 +139,7 @@ export class GroupedSchedules {
       key,
       every: JSON.stringify(every),
       group: input.item.group,
-      sub: input.item.sub,
+      sub: input.item.sub ?? scheduleSub(key),
       payload: input.item.payload,
       cost,
       ordered: this.ordered,

@@ -170,8 +170,8 @@ The integration is ready when all six steps hold and every item of the
   `pauseAll` / `resumeAll` for the whole queue; "Pausing a group or the
   queue" in the README.
 - **Recurring work** (a daily report, a sync every 5 minutes):
-  `queue.schedule(key, { every, item })` with a `sub` of its own; a `cron`
-  rule needs `cron-parser` installed. "Schedules (repeated items)" in the
-  README.
+  `queue.schedule(key, { every, item })`, leaving `item.sub` to its default
+  (a subgroup per schedule); a `cron` rule needs `cron-parser` installed.
+  "Schedules (repeated items)" in the README.
 - **What does not exist yet** (priority):
   "What the queue covers" and "Status" in the README.
