@@ -65,6 +65,7 @@ export function traceHooks(queue: GroupedQueue, opts: TraceHooksOptions): TraceH
     const base: Attributes = {
       "messaging.system": "fairqueue",
       "messaging.operation.type": "process",
+      "messaging.operation.name": "process",
       "messaging.destination.name": queueName,
       "fairqueue.queue": queueName,
       "fairqueue.attempt": item.attempts + 1,
@@ -131,7 +132,7 @@ export interface TraceProducerOptions {
 export interface TracedProducer {
   /** `queue.add` inside a PRODUCER span `send <queue>`, whose `traceparent` the item stores. */
   add(input: GroupedAddInput): Promise<boolean>;
-  /** `queue.addMany` inside one PRODUCER span `send <queue>`; every item stores its `traceparent`. */
+  /** `queue.addMany` inside one PRODUCER span `send <queue>`; every item stores its `traceparent`; `[]` opens none. */
   addMany(inputs: ReadonlyArray<GroupedAddInput>): Promise<Array<boolean>>;
 }
 
@@ -153,6 +154,7 @@ export function traceProducer(queue: GroupedQueue, opts: TraceProducerOptions): 
       attributes: {
         "messaging.system": "fairqueue",
         "messaging.operation.type": "send",
+        "messaging.operation.name": "send",
         "messaging.destination.name": queueName,
         "fairqueue.queue": queueName,
         ...attributes,
@@ -190,7 +192,11 @@ export function traceProducer(queue: GroupedQueue, opts: TraceProducerOptions): 
         (span, added) => span.setAttribute("fairqueue.duplicate", !added),
       );
     },
-    addMany: (inputs) => {
+    addMany: async (inputs) => {
+      // An empty batch sends nothing, so it gets no span.
+      if (inputs.length === 0) {
+        return [];
+      }
       const attributes: Attributes = { "messaging.batch.message_count": inputs.length };
       const labels = new Set(inputs.map((input) => groupLabel?.(input.group)));
       const [label] = labels;

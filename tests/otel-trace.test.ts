@@ -199,6 +199,7 @@ describe("traceHooks", () => {
     expect(span?.attributes).toEqual({
       "messaging.system": "fairqueue",
       "messaging.operation.type": "process",
+      "messaging.operation.name": "process",
       "messaging.destination.name": "q",
       "fairqueue.queue": "q",
       "fairqueue.attempt": 1,
@@ -391,6 +392,7 @@ describe("traceProducer", () => {
     expect(a?.attributes).toEqual({
       "messaging.system": "fairqueue",
       "messaging.operation.type": "send",
+      "messaging.operation.name": "send",
       "messaging.destination.name": "q",
       "fairqueue.queue": "q",
       "messaging.message.id": "a",
@@ -450,12 +452,14 @@ describe("traceProducer", () => {
       { id: "c", group: "vip-1", sub: "c", payload: "c" },
       { id: "d", group: "other", sub: "d", payload: "d" },
     ]);
+    expect(await producer.addMany([])).toEqual([]);
     const [first, second] = sendSpans();
     expect(sendSpans()).toHaveLength(2);
     expect(first?.kind).toBe(SpanKind.PRODUCER);
     expect(first?.attributes).toEqual({
       "messaging.system": "fairqueue",
       "messaging.operation.type": "send",
+      "messaging.operation.name": "send",
       "messaging.destination.name": "q",
       "fairqueue.queue": "q",
       "messaging.batch.message_count": 3,

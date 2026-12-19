@@ -352,7 +352,9 @@ await producer.add({ id: message.id, group: phoneId, sub: conversationId, payloa
 await producer.addMany(items);
 ```
 
-`addMany` opens one `send` span per call, whatever the number of chunks,
+The send span replaces any `trace` the input already carries.
+`addMany` opens one `send` span per call, whatever the number of chunks
+(none for an empty list, which returns `[]`),
 and every item of the batch stores that span: the conventions allow the
 send span as the items' creation context when there is no `create` span
 per item, which on a batch of thousands would cost more than the write.
@@ -365,6 +367,7 @@ rethrows. An item that already existed is not an error: it keeps the
 | ------------------------------- | ---------------------------------------------------------------------- |
 | `messaging.system`              | `fairqueue`                                                            |
 | `messaging.operation.type`      | `send`                                                                 |
+| `messaging.operation.name`      | `send`                                                                 |
 | `messaging.destination.name`    | the queue's `name`                                                     |
 | `fairqueue.queue`               | the queue's `name`                                                     |
 | `messaging.message.id`          | `add` only: the item's `id`, only with `messageId: true`               |
@@ -384,6 +387,7 @@ The hooks alone still trace each run, but without the nesting.
 | ---------------------------- | -------------------------------------------------------------- |
 | `messaging.system`           | `fairqueue`                                                    |
 | `messaging.operation.type`   | `process`                                                      |
+| `messaging.operation.name`   | `process`                                                      |
 | `messaging.destination.name` | the queue's `name`                                             |
 | `messaging.message.id`       | the item's `id`, only with `messageId: true`                   |
 | `fairqueue.queue`            | the queue's `name`                                             |
