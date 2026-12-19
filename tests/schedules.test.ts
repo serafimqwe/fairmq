@@ -89,6 +89,16 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs = 5000):
   }
 }
 
+// Run times are on Valkey's clock; the host's can be tens of ms off from the Docker VM's.
+async function serverNowMs(): Promise<number> {
+  const [seconds, micros] = await redis.time();
+  return Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+}
+
+async function untilServerTime(ms: number): Promise<void> {
+  await until(async () => (await serverNowMs()) >= ms);
+}
+
 describe("schedule", () => {
   it("runs an ms schedule once per window, with the run time in the id", async () => {
     const q = queue();
@@ -130,7 +140,7 @@ describe("schedule", () => {
   it("fires a window once when claims race and when a run is claimed again after its lease", async () => {
     const q = queue({ leaseMs: 100 });
     const at = await q.schedule("lease", { every: { ms: 400 }, item: report });
-    await sleep(at - Date.now() + 20);
+    await untilServerTime(at);
     const others = Array.from({ length: 5 }, () => defineGroupedCommands(new Redis(url)));
     cleanups.push(async () => {
       await Promise.all(others.map((c) => c.quit()));
@@ -160,7 +170,7 @@ describe("schedule", () => {
   it("fires once on recovery after every worker was down across windows", async () => {
     const q = queue();
     const first = await q.schedule("down", { every: { ms: 100 }, item: report });
-    await sleep(first - Date.now() + 550);
+    await untilServerTime(first + 550);
     const { seen } = startWorker({});
     await until(() => seen.length >= 2);
     const [once, next] = runTimes(seen, "down");
@@ -172,14 +182,17 @@ describe("schedule", () => {
   it("waits while its group is paused and fires once on resume", async () => {
     const q = queue();
     await q.pause("reports");
-    await q.schedule("paused", { every: { ms: 50 }, item: report });
+    const first = await q.schedule("paused", { every: { ms: 50 }, item: report });
     const { seen } = startWorker({});
     await sleep(300);
     expect(seen).toEqual([]);
+    const resumedAt = await serverNowMs();
     await q.resume("reports");
     await until(() => seen.length >= 2);
     const [once, next] = runTimes(seen, "paused");
-    expect(next - once).toBeGreaterThanOrEqual(250);
+    // The windows missed while paused fire as one run, not as a burst.
+    expect(once).toBe(first);
+    expect(next).toBeGreaterThanOrEqual(resumedAt);
   });
 
   it("keeps firing when a run is dropped, and the dropped run goes to the dead letters", async () => {
@@ -202,7 +215,7 @@ describe("schedule", () => {
   it("never drops nor spends an attempt on a run whose window has not fired", async () => {
     const q = queue({ leaseMs: 50 });
     const at = await q.schedule("crash", { every: { ms: 300 }, item: report });
-    await sleep(at - Date.now() + 20);
+    await untilServerTime(at);
     expect(await q.claim(1)).toHaveLength(1);
     await sleep(80);
     expect(await q.reap(10, 0, 1)).toBe(1);
@@ -213,7 +226,7 @@ describe("schedule", () => {
   it("moves past a window that a worker without startScheduledRun ran and acked", async () => {
     const q = queue();
     const at = await q.schedule("old", { every: { ms: 300 }, item: report });
-    await sleep(at - Date.now() + 20);
+    await untilServerTime(at);
     const [run] = await q.claim(1);
     expect(run?.id).toBe(`old:${at}`);
     // In flight and not fired yet: the same rule keeps the window.
@@ -264,14 +277,14 @@ describe("schedule", () => {
   it("skips a claimed run whose schedule was removed or replaced before it fired", async () => {
     const q = queue();
     const at = await q.schedule("late", { every: { ms: 300 }, item: report });
-    await sleep(at - Date.now() + 20);
+    await untilServerTime(at);
     const [run] = await q.claim(1);
     expect(await q.unschedule("late")).toBe(true);
     expect(await q.startScheduledRun(run)).toBe("skipped");
     expect(await q.get(run.id)).toBeNull();
 
     const next = await q.schedule("late", { every: { ms: 50 }, item: report });
-    await sleep(next - Date.now() + 20);
+    await untilServerTime(next);
     const [claimed] = await q.claim(1);
     await q.schedule("late", { every: { ms: 60_000 }, item: report });
     expect(await q.startScheduledRun(claimed)).toBe("skipped");
