@@ -578,7 +578,9 @@ describe("workerMetrics", () => {
     hooks.onSettled({ ...started, outcome: "skipped", runMs: 0 });
     const all = await collect();
     expect(points(all, "fairqueue.item.duration")).toEqual([]);
-    expect((points(all, "fairqueue.item.wait")[0]?.value as { count: number }).count).toBe(1);
+    expect(points(all, "fairqueue.item.wait")).toEqual([
+      { value: expect.objectContaining({ count: 1 }), attributes: { queue: "w" } },
+    ]);
     expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "busy" })).toBe(0);
   });
 });
