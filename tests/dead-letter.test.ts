@@ -39,6 +39,11 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
 });
 
+async function serverNowMs(): Promise<number> {
+  const [seconds, micros] = await redis.time();
+  return Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+}
+
 function queue(opts: Partial<GroupedQueueOptions> = {}): GroupedQueue {
   return new GroupedQueue(redis, { name: "dl", ordered: true, leaseMs: 5000, ...opts });
 }
@@ -231,7 +236,11 @@ describe("retryDropped", () => {
       every: { ms: 300 },
       item: { group: "g", payload: "p" },
     });
-    await sleep(at - Date.now() + 20);
+    // Due on Valkey's clock, which can be tens of ms off from the host's.
+    await vi.waitFor(async () => expect(await serverNowMs()).toBeGreaterThanOrEqual(at), {
+      timeout: 5000,
+      interval: 10,
+    });
     const [run] = await q.claim(1);
     expect(await q.startScheduledRun(run)).toBe("run");
     await q.ack(run.id, run.token, "dropped", { reason: "terminal" });

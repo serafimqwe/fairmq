@@ -148,6 +148,7 @@ describe("queue.workers()", () => {
     // Its last heartbeat set when it counts as gone: at most the 3 s window from now.
     const goneAt = Number(await redis.zscore(`${q.prefix}workers`, killedId));
     expect(goneAt - (await serverNowMs())).toBeLessThanOrEqual(3000);
+    expect(await redis.pexpiretime(`${q.prefix}worker:${killedId}`)).toBe(goneAt);
     if ((await serverNowMs()) < goneAt - 100) {
       expect((await q.workers()).map((w) => w.id)).toContain(killedId);
     }
@@ -155,7 +156,8 @@ describe("queue.workers()", () => {
       expect((await q.workers()).map((w) => w.id)).toEqual([survivor.worker.id]);
     });
     expect(await serverNowMs()).toBeGreaterThanOrEqual(goneAt);
-    expect(await redis.exists(`${q.prefix}worker:${killedId}`)).toBe(0);
+    // Valkey expires a key once its time is past, a ms after the listing drops it at `goneAt`.
+    await waitFor(async () => expect(await redis.exists(`${q.prefix}worker:${killedId}`)).toBe(0));
     expect(await redis.zcard(`${q.prefix}workers`)).toBe(1);
   });
 
