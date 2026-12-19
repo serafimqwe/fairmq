@@ -20,6 +20,8 @@ export interface GroupedLogFields {
 
 /** The slice of a logger the worker uses; a `pino` fits as is. */
 export interface GroupedLogger {
+  /** Optional: routine events worth a trace when debugging, such as a duplicate claim put back. */
+  debug?(fields: GroupedLogFields, message: string): void;
   warn(fields: GroupedLogFields, message: string): void;
   error(fields: GroupedLogFields, message: string): void;
 }
@@ -171,6 +173,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   let running = true;
   const inFlight = new Map<string, GroupedItem>();
   const runStartedAt = new WeakMap<GroupedItem, number>();
+  const announcedDuplicates = new WeakSet<GroupedItem>();
   let slotsPromisedToPoll = 0;
   let deferringDuplicates = 0;
   let slotFreed: (() => void) | null = null;
@@ -372,6 +375,14 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     }
     const runningMs = performance.now() - (runStartedAt.get(current) ?? 0);
     if (runningMs < STUCK_RUN_LEASES * leaseMs) {
+      // Once per first run: a stuck one would put its item back every DUPLICATE_DEFER_MS.
+      if (!announcedDuplicates.has(current)) {
+        announcedDuplicates.add(current);
+        log.debug?.(
+          { err: null, itemId: item.id, group: item.group, attempts: item.attempts },
+          "grouped item claimed while still running here; putting it back until that run ends",
+        );
+      }
       return true;
     }
     log.warn(

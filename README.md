@@ -303,9 +303,9 @@ on Valkey's clock, so a worker whose clock is off still reports it right.
 `runMs` is the handler's duration. `onSettled` fires exactly once per claimed
 run, after `onStart`, with the outcome: `done`, `retried`, `deferred`,
 `dropped`, `lost` (the lease passed to another worker, or Valkey failed the
-bookkeeping) or `skipped` (a schedule's run that was not fired: its window
-already fired, or its schedule was removed or replaced; no handler ran, and
-`runMs` is 0).
+bookkeeping) or `skipped` (a schedule's run whose schedule was removed or
+replaced; no handler ran, and `runMs` is 0). A retried schedule run whose
+window already fired runs the handler normally.
 
 ```ts
 startGroupedWorker({

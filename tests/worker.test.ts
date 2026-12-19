@@ -62,10 +62,14 @@ function recordingLog(): GroupedLogger & {
   lines: Array<LogLine>;
   messages(): Array<string>;
   fieldsOf(message: string): GroupedLogFields | undefined;
+  debugs: Array<string>;
 } {
   const lines: Array<LogLine> = [];
+  const debugs: Array<string> = [];
   return {
     lines,
+    debugs,
+    debug: (_fields, message) => debugs.push(message),
     warn: (fields, message) => lines.push({ level: "warn", message, fields }),
     error: (fields, message) => lines.push({ level: "error", message, fields }),
     messages: () => lines.map((l) => l.message),
@@ -280,7 +284,7 @@ describe("worker stop", () => {
 });
 
 /** Starts `x` (plain, or a schedule's run) held on a gate, then expires and reaps its lease. */
-async function reapWhileRunning(q: GroupedQueue, scheduled: boolean) {
+async function reapWhileRunning(q: GroupedQueue, scheduled: boolean, beforeReap = () => {}) {
   let id = "x";
   if (scheduled) {
     // Later windows run too; only the first run is tracked.
@@ -335,6 +339,7 @@ async function reapWhileRunning(q: GroupedQueue, scheduled: boolean) {
     },
   });
   await waitFor(() => expect(running.size).toBe(1));
+  beforeReap();
   await redis.zadd(`${q.prefix}inflight`, 0, id);
   // The worker's own reaper may get there first.
   await waitFor(async () => {
@@ -359,6 +364,9 @@ describe("worker whose run outlives its lease", () => {
     expect(r.settled).toEqual([]);
     expect(r.windowsOf()).toBe(scheduled ? 1 : 0);
     expect(r.worker.active).toBe(1);
+    expect(r.log.debugs).toEqual([
+      "grouped item claimed while still running here; putting it back until that run ends",
+    ]);
 
     r.release();
     // One onStart and one onSettled per handler run; the stale first run ends `lost`.
@@ -369,6 +377,26 @@ describe("worker whose run outlives its lease", () => {
     expect(r.windowsOf()).toBe(scheduled ? 2 : 0);
     expect(await q.has(r.id)).toBe(false);
     expect((await q.stats()).counters).toMatchObject({ reaped: 1, retried: 0 });
+  });
+
+  it.each([
+    ["fails", "grouped duplicate defer failed"],
+    ["finds its lease lost", "grouped lease lost; another worker owns the item"],
+  ])("logs a put-back that %s and still runs the item once", async (how, message) => {
+    const q = queue({ leaseMs: 1000 });
+    const r = await reapWhileRunning(q, false, () => {
+      const fail = vi.spyOn(q, "fail");
+      if (how === "fails") {
+        fail.mockRejectedValueOnce(new Error("connection lost"));
+      } else {
+        fail.mockResolvedValueOnce(false);
+      }
+    });
+    await waitFor(() => expect(r.log.fieldsOf(message)).toMatchObject({ itemId: "x", group: "g" }));
+    expect(r.runs).toEqual([0]);
+    r.release();
+    await waitFor(() => expect(r.settled).toEqual(["lost", "done"]), 10_000);
+    expect(r.overlaps).toEqual([]);
   });
 
   it("runs it again once the first run has lasted 5 leases, with a warning", async () => {
