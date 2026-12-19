@@ -259,6 +259,26 @@ describe("worker that loses its lease mid-flight", () => {
   });
 });
 
+describe("worker stop", () => {
+  // Without the fix the first idle wait can't be cut short and runs its full 30 s.
+  it("returns promptly when called right after start", { timeout: 60_000 }, async () => {
+    const q = queue({ ordered: false });
+    const waits: Array<() => Promise<void>> = [
+      ...[0, 1, 2, 5, 10, 20, 50].map((ms) => async () => {
+        await sleep(ms);
+      }),
+      () => waitFor(async () => expect(await q.workers()).toHaveLength(1)),
+    ];
+    for (const wait of [...waits, ...waits]) {
+      const { stop: stopWorker } = start(q, { idleWaitSeconds: 30, handler: async () => {} });
+      await wait();
+      const startedAt = Date.now();
+      await stopWorker();
+      expect(Date.now() - startedAt).toBeLessThan(5000);
+    }
+  });
+});
+
 describe("worker reaper", () => {
   it("returns the item of a dead worker on its own timer", async () => {
     const q = queue({ leaseMs: 200 });
