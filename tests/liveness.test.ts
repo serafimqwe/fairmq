@@ -11,7 +11,8 @@ import {
   loadGroupedScripts,
   startGroupedWorker,
 } from "../src/index.js";
-import type { GroupedHeartbeat, GroupedItem, GroupedLogger } from "../src/index.js";
+import type { GroupedItem, GroupedLogger } from "../src/index.js";
+import type { GroupedHeartbeat } from "../src/liveness.js";
 import { startTestRedis } from "./redis-container.js";
 
 let stop: () => Promise<void>;

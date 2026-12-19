@@ -305,7 +305,7 @@ describe("traceHooks", () => {
     const second = await produce(() =>
       q.addMany([withTrace({ id: "b", group: "h", sub: "b", payload: "b" })]),
     );
-    const run = work(q, async () => {}, { messageId: true });
+    const run = work(q, async () => {}, { recordMessageId: true });
     await until(() => run.settled.length === 3);
     const byId = new Map(processSpans().map((s) => [s.attributes["messaging.message.id"], s]));
     expect(linkedTo(byId.get("a")!)).toEqual([first.spanContext().spanId]);
@@ -378,7 +378,7 @@ describe("traceProducer", () => {
     const q = queue();
     const producer = traceProducer(q, {
       tracer,
-      messageId: true,
+      recordMessageId: true,
       groupLabel: (group) => (group.startsWith("vip") ? "vip" : undefined),
     });
     const request = await produce(async () => {
@@ -409,7 +409,7 @@ describe("traceProducer", () => {
       `00-${a?.spanContext().traceId}-${a?.spanContext().spanId}-01`,
     );
 
-    const run = work(q, async () => {}, { messageId: true });
+    const run = work(q, async () => {}, { recordMessageId: true });
     await until(() => run.settled.length === 2);
     const byId = new Map(processSpans().map((s) => [s.attributes["messaging.message.id"], s]));
     expect(linkedTo(byId.get("a")!)).toEqual([a?.spanContext().spanId]);
@@ -433,7 +433,7 @@ describe("traceProducer", () => {
     const q = queue();
     const producer = traceProducer(q, {
       tracer,
-      messageId: true,
+      recordMessageId: true,
       groupLabel: (group) => group.split("-")[0],
     });
     await q.add({ id: "old", group: "vip-0", sub: "o", payload: "" });
@@ -470,7 +470,7 @@ describe("traceProducer", () => {
     expect(second?.attributes).not.toHaveProperty("fairqueue.group");
     expect((await q.get("old"))?.trace).toBeUndefined();
 
-    const run = work(q, async () => {}, { messageId: true });
+    const run = work(q, async () => {}, { recordMessageId: true });
     await until(() => run.settled.length === 5);
     const byId = new Map(processSpans().map((s) => [s.attributes["messaging.message.id"], s]));
     for (const id of ["a", "b"]) {

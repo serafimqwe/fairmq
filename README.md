@@ -279,8 +279,8 @@ behind it. Groups with everything in flight, or with only deferred items
 shows as `rate-limited` once a `claim` has found its bucket empty.
 
 **One group's backlog:** `queue.groupStats(group)` returns
-`{ oldestWaitMs, awaiting, exact, paused, pausedAll }` on Valkey's clock.
-`oldestWaitMs` is how long the group's longest-ready subgroup has waited;
+`{ oldestAwaitingMs, awaiting, exact, paused, pausedAll }` on Valkey's clock.
+`oldestAwaitingMs` is how long the group's longest-ready subgroup has waited;
 `awaiting` sums the items of its ready subgroups, reading at most
 `GROUP_STATS_BUDGET` (1,000) of them, so a group with 50,000 subgroups costs
 under 1 ms of Valkey time. Past the budget, `awaiting` is a lower bound and
@@ -334,7 +334,7 @@ as zeros:
 ```ts
 const queue = new GroupedQueue(redis, { ...options, history: {} });
 const lastHour = await queue.history({ from: Date.now() - 3_600_000 });
-// [{ minute: 1797500000000, done: 812, dropped: 0, retried: 3, deferred: 0, reaped: 0, stale: 0 }, ...]
+// [{ minuteMs: 1797500000000, done: 812, dropped: 0, retried: 3, deferred: 0, reaped: 0, stale: 0 }, ...]
 ```
 
 `from` and `to` are epoch ms, both minutes included, at most 7 days back and

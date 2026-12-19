@@ -47,7 +47,7 @@ export {
   type GroupWaiting,
   type GroupWaitingState,
 } from "./groups.js";
-export type { GroupedHeartbeat, GroupedWorkerInfo } from "./liveness.js";
+export type { GroupedWorkerInfo } from "./liveness.js";
 export type {
   GroupedHistoryBucket,
   GroupedHistoryOptions,

@@ -370,7 +370,7 @@ rethrows. An item that already existed is not an error: it keeps the
 | `messaging.operation.name`      | `send`                                                                 |
 | `messaging.destination.name`    | the queue's `name`                                                     |
 | `fairqueue.queue`               | the queue's `name`                                                     |
-| `messaging.message.id`          | `add` only: the item's `id`, only with `messageId: true`               |
+| `messaging.message.id`          | `add` only: the item's `id`, only with `recordMessageId: true`               |
 | `fairqueue.group`               | `groupLabel(group)`; on `addMany`, only when every item has that label |
 | `fairqueue.duplicate`           | `add` only: `true` when the item already existed                       |
 | `messaging.batch.message_count` | `addMany` only: the number of items                                    |
@@ -389,7 +389,7 @@ The hooks alone still trace each run, but without the nesting.
 | `messaging.operation.type`   | `process`                                                      |
 | `messaging.operation.name`   | `process`                                                      |
 | `messaging.destination.name` | the queue's `name`                                             |
-| `messaging.message.id`       | the item's `id`, only with `messageId: true`                   |
+| `messaging.message.id`       | the item's `id`, only with `recordMessageId: true`                   |
 | `fairqueue.queue`            | the queue's `name`                                             |
 | `fairqueue.attempt`          | this run's attempt, from 1 (`item.attempts + 1`)               |
 | `fairqueue.group`            | `groupLabel(group)`, only when it returns a value              |
@@ -419,7 +419,7 @@ span has no link. A run whose schedule was removed or replaced ends with
 item has one: its trace id is the second field of the `traceparent`.
 
 **Personal data.** Like `fairqueue.group`, the item's id is left out by
-default: an id may carry a phone number or an email. `messageId: true`
+default: an id may carry a phone number or an email. `recordMessageId: true`
 records it as `messaging.message.id`, so a run can be found by id.
 
 **Cost.** An item added without `trace` stores nothing extra. One with it

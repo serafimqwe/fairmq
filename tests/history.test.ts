@@ -88,7 +88,7 @@ describe("history", () => {
     const now = await serverMs();
     const all = await q.history();
     expect(all).toHaveLength(5);
-    expect(all.map((b) => b.minute)).toEqual(
+    expect(all.map((b) => b.minuteMs)).toEqual(
       [4, 3, 2, 1, 0].map((back) => minuteOf(now) - back * 60_000),
     );
     expect(sum(all)).toEqual({ done: 0, dropped: 0, retried: 0, deferred: 0, reaped: 0, stale: 1 });
@@ -96,7 +96,7 @@ describe("history", () => {
     expect(await q.history({ from: 0, to: now + 3_600_000 })).toHaveLength(7 * 24 * 60);
     expect(await q.history({ from: now - 4 * 60_000, to: now + 3_600_000 })).toEqual(all);
     expect(await q.history({ from: now - 60_000, to: now - 60_000 })).toEqual([
-      expect.objectContaining({ minute: minuteOf(now - 60_000), stale: 0 }),
+      expect.objectContaining({ minuteMs: minuteOf(now - 60_000), stale: 0 }),
     ]);
     expect(await q.history({ from: now, to: now - 120_000 })).toEqual([]);
   });
@@ -156,7 +156,7 @@ describe("history", () => {
     expect(await kept.ack("b", "nope")).toBe(false);
     expect(await kept.ack("c", "nope")).toBe(false);
     const buckets = await kept.history();
-    expect(buckets.map((b) => [b.minute, b.stale])).toEqual([
+    expect(buckets.map((b) => [b.minuteMs, b.stale])).toEqual([
       [minuteOf(before), 1],
       [minuteOf(before) + 60_000, 2],
     ]);

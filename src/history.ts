@@ -9,7 +9,7 @@ export interface GroupedHistoryOptions {
 /** One minute of the counters, as `history()` returns it; a minute with no settle is all zeros. */
 export interface GroupedHistoryBucket {
   /** The minute's start, in epoch ms on Valkey's clock. */
-  minute: number;
+  minuteMs: number;
   done: number;
   dropped: number;
   retried: number;
@@ -59,7 +59,7 @@ export function toHistory(flat: ReadonlyArray<number>): Array<GroupedHistoryBuck
   for (let i = 0; i + COUNTERS_PER_MINUTE - 1 < counts.length; i += COUNTERS_PER_MINUTE) {
     const at = (k: number) => Number(counts[i + k] ?? 0);
     buckets.push({
-      minute: (Number(first) + i / COUNTERS_PER_MINUTE) * MINUTE_MS,
+      minuteMs: (Number(first) + i / COUNTERS_PER_MINUTE) * MINUTE_MS,
       done: at(0),
       dropped: at(1),
       retried: at(2),
