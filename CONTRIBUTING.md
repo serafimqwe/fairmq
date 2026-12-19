@@ -88,7 +88,8 @@ drained first, and the release notes must say it.
 
 ## Pull request guidelines
 
-- Branch from `main` and open the pull request against `main`.
+- Branch from `next` and open the pull request against `next`, the
+  integration branch. `next` is released to `main` with a merge commit.
 - **New feature:** open an issue first so we can agree on the API before
   you write it. Add tests.
 - **Bug fix:** reference the issue in the title (`fix: ... (fix #123)`),
