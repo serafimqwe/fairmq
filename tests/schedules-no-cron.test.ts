@@ -10,7 +10,9 @@ vi.mock("cron-parser", () => {
 
 describe("without cron-parser installed", () => {
   it("names the package when a schedule uses cron", async () => {
-    const q = new GroupedQueue({} as GroupedRedis, { name: "n", ordered: false, leaseMs: 1000 });
+    // `schedule` reads Valkey's clock before it computes the first window.
+    const redis = Object.assign({} as GroupedRedis, { time: async () => ["0", "0"] });
+    const q = new GroupedQueue(redis, { name: "n", ordered: false, leaseMs: 1000 });
     const schedule = q.schedule("daily", {
       every: { cron: "0 9 * * *" },
       item: { group: "g", sub: "s", payload: "" },
