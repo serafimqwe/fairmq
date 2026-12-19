@@ -315,11 +315,11 @@ describe("Valkey paused", { timeout: 30_000 }, () => {
     await waitFor(() => expect(ledger.runs).toContain("after#0"));
   });
 
-  it("keeps renewing the new lease when the reaped run ends first", async () => {
+  it("keeps renewing the new lease once the reaped run ends", async () => {
     const { q, ledger, release, worker } = await freezeWithXInFlight(2);
-    await waitFor(() => expect(ledger.runs).toEqual(["x#0", "x#1"]));
     release(0);
-    await waitFor(async () => expect((await q.stats()).counters.stale).toBe(1));
+    await waitFor(() => expect(ledger.runs).toEqual(["x#0", "x#1"]));
+    expect((await q.stats()).counters.stale).toBe(1);
     expect(worker.active).toBe(1);
     // Past a whole lease: a run whose renewals stopped would be reaped a second time.
     await sleep(q.options.leaseMs + 500);
@@ -329,13 +329,28 @@ describe("Valkey paused", { timeout: 30_000 }, () => {
     expect((await q.stats()).counters).toMatchObject({ reaped: 1, stale: 1, done: 1 });
   });
 
-  // The worker hands the reaped item to a free slot while its first run is still going (#22).
-  it.fails("never runs an item twice at once in the same worker", async () => {
-    const { q, ledger, release } = await freezeWithXInFlight(2);
+  it("never runs an item twice at once in the same worker", async () => {
+    const { q, ledger, release, worker } = await freezeWithXInFlight(2);
+    // The free slot claims the reaped item and sends it back while the first run goes on.
+    await waitFor(async () => expect((await q.stats()).counters.deferred).toBeGreaterThan(0));
+    expect(ledger.runs).toEqual(["x#0"]);
+    expect(worker.active).toBe(1);
     release(0);
     release(1);
     await waitFor(async () => expect(await q.has("x")).toBe(false));
+    expect(ledger.runs).toEqual(["x#0", "x#1"]);
     expect(ledger.overlaps).toEqual([]);
+    expect((await q.stats()).counters).toMatchObject({ reaped: 1, stale: 1, done: 1, retried: 0 });
+  });
+
+  // A worker knows only its own runs; across workers, handlers must be idempotent.
+  it("still lets another worker run the reaped item alongside the first run", async () => {
+    const { q, ledger, release } = await freezeWithXInFlight(1);
+    env.start(q, { handler: (item) => ledger.track(item, async () => {}) });
+    await waitFor(() => expect(ledger.runs).toEqual(["x#0", "x#1"]));
+    expect(ledger.overlaps).toEqual(["x"]);
+    release(0);
+    await waitFor(async () => expect((await q.stats()).counters.stale).toBe(1));
   });
 });
 

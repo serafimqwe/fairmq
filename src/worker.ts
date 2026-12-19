@@ -34,7 +34,8 @@ export interface GroupedStartEvent {
 /**
  * How an item left the handler: `done` left the queue; `dropped` went to the dead letter set;
  * `retried` (attempt counted) and `deferred` went back; `lost`: another worker or the reaper has it;
- * `skipped`: a schedule's run whose schedule was removed or replaced; the handler did not run.
+ * `skipped`: a schedule's run that is no longer its schedule's pending window (the schedule was
+ * removed or replaced); no handler ran, and `runMs` is 0.
  */
 export type GroupedSettledOutcome =
   | "done"
@@ -44,7 +45,10 @@ export type GroupedSettledOutcome =
   | "lost"
   | "skipped";
 
-/** What `onSettled` receives, once per handler run, after the item's bookkeeping. */
+/**
+ * What `onSettled` receives, once per claimed run (after `onStart`), after the item's bookkeeping.
+ * A claim of an item still running in this worker goes back without either hook.
+ */
 export interface GroupedSettledEvent {
   item: GroupedItem;
   outcome: GroupedSettledOutcome;
@@ -157,12 +161,18 @@ export interface GroupedWorker {
 const UNLIST_TIMEOUT_MS = 2000;
 
 const SCHEDULE_RETRY_MS = 5000;
+// A claim of an item still running here goes back for this long, without spending an attempt.
+const DUPLICATE_DEFER_MS = 500;
+// Past this many leases a run counts as stuck, and a new claim of its item runs alongside it.
+const STUCK_RUN_LEASES = 5;
 
 export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   const { queue, log, blocking } = opts;
   let running = true;
   const inFlight = new Map<string, GroupedItem>();
+  const runStartedAt = new WeakMap<GroupedItem, number>();
   let slotsPromisedToPoll = 0;
+  let deferringDuplicates = 0;
   let slotFreed: (() => void) | null = null;
   const maxIdleMs = (opts.idleWaitSeconds ?? 5) * 1000;
   const graceMs = opts.blockingGraceMs ?? 2000;
@@ -212,7 +222,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
   }, renewEvery);
 
   function freeSlots(): number {
-    return opts.concurrency - inFlight.size - slotsPromisedToPoll;
+    return opts.concurrency - inFlight.size - slotsPromisedToPoll - deferringDuplicates;
   }
 
   function notifySlot(): void {
@@ -354,11 +364,55 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
     }
   }
 
+  // Reaped while its run goes on here (a freeze past the lease): wait for that run, don't overlap it.
+  function isDuplicate(item: GroupedItem): boolean {
+    const current = inFlight.get(item.id);
+    if (current === undefined) {
+      return false;
+    }
+    const runningMs = performance.now() - (runStartedAt.get(current) ?? 0);
+    if (runningMs < STUCK_RUN_LEASES * leaseMs) {
+      return true;
+    }
+    log.warn(
+      { err: null, itemId: item.id, group: item.group, attempts: item.attempts },
+      `grouped item still running after ${STUCK_RUN_LEASES} leases; running it again`,
+    );
+    return false;
+  }
+
+  function deferDuplicate(item: GroupedItem): void {
+    deferringDuplicates += 1;
+    queue
+      .fail(item.id, item.token, DUPLICATE_DEFER_MS, { countAttempt: false })
+      .then((moved) => {
+        if (!moved) {
+          lost(item);
+        }
+      })
+      .catch((error: unknown) => {
+        // The new lease expires and `reap` returns the item.
+        log.warn(
+          { err: error, itemId: item.id, group: item.group },
+          "grouped duplicate defer failed",
+        );
+      })
+      .finally(() => {
+        deferringDuplicates -= 1;
+        notifySlot();
+      });
+  }
+
   function launch(item: GroupedItem): void {
+    if (isDuplicate(item)) {
+      deferDuplicate(item);
+      return;
+    }
     inFlight.set(item.id, item);
     const waitMs = Math.max(0, item.claimedAt - item.readyAt);
     callHook("onStart", item, () => opts.onStart?.({ item, waitMs }));
     const startedAt = performance.now();
+    runStartedAt.set(item, startedAt);
     void (async () => {
       let runMs = 0;
       let failure: { error: unknown } | null = null;
@@ -447,7 +501,7 @@ export function startGroupedWorker(opts: GroupedWorkerOptions): GroupedWorker {
       notifySlot();
       await loop;
       const deadline = Date.now() + (opts.drainTimeoutMs ?? 25_000);
-      while (inFlight.size > 0 && Date.now() < deadline) {
+      while (inFlight.size + deferringDuplicates > 0 && Date.now() < deadline) {
         await sleep(50);
       }
       clearInterval(keepAlive);

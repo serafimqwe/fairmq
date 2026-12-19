@@ -235,6 +235,15 @@ both run, and the first gets `false` from `ack` (the `stale` counter). If
 frozen for longer than `leaseMs` (a stalled VM, a paused container) does the
 same to every item in flight: the first `reap` after it returns them all.
 
+A worker never runs two copies of an item at once itself: when it claims an
+item that is still running in one of its own slots, it puts the item back for
+500 ms without spending an attempt (counted as `deferred`, with no
+`onStart`/`onSettled`, no handler call and no schedule window fired) until
+the first run ends. If that first run has been going for more than 5 ×
+`leaseMs`, the worker treats it as stuck, logs `grouped item still running
+after 5 leases; running it again` and runs the new copy alongside it. Two
+**different** workers can still run the same item at once.
+
 ### `maxAttempts`, `backoffMs` and `isTerminal`
 
 - Network error or 5xx: throw, and the item comes back after `backoffMs`. Use
