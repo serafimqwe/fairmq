@@ -241,7 +241,9 @@ describe("retryDropped", () => {
     const before = await q.listSchedules();
     expect(await q.retryDropped(run.id)).toBe(true);
     const again = (await q.claim(5)).find((i) => i.id === run.id);
-    if (again === undefined) throw new Error("the retried run was not claimed");
+    if (again === undefined) {
+      throw new Error("the retried run was not claimed");
+    }
     expect(again.schedule).toBe("tick");
     expect(await q.startScheduledRun(again)).toBe("run");
     expect(await q.listSchedules()).toEqual(before);
