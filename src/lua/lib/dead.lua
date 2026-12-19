@@ -19,8 +19,8 @@ end
 -- Moves the item's hash to `dead:<id>`; a dead letter of an earlier drop of the same id is replaced.
 local function bury(id, reason, err, now, max, maxAgeMs)
   local key = P .. 'item:' .. id
-  local payload, g, s, attempts, cost, enqueuedAt, trace =
-    unpack(redis.call('HMGET', key, 'p', 'g', 's', 'att', 'c', 'enq', 'tr'))
+  local payload, g, s, attempts, cost, enqueuedAt, trace, scheduleKey =
+    unpack(redis.call('HMGET', key, 'p', 'g', 's', 'att', 'c', 'enq', 'tr', 'sk'))
   redis.call('DEL', key)
   local deadKey = P .. 'dead:' .. id
   redis.call('DEL', deadKey)
@@ -48,6 +48,7 @@ local function bury(id, reason, err, now, max, maxAgeMs)
   )
   -- Kept so `retryDropped` puts the item back in its original trace.
   if trace then redis.call('HSET', deadKey, 'tr', trace) end
+  if scheduleKey then redis.call('HSET', deadKey, 'sk', scheduleKey) end
   redis.call('ZADD', P .. 'dead', now, id)
   trimDead(max, maxAgeMs, now)
 end

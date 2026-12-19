@@ -33,6 +33,11 @@ export interface GroupedDroppedItem {
   error: string;
   /** The W3C `traceparent` given to `add`; absent when none was. */
   trace?: string;
+  /**
+   * The key of the schedule this item was a run of; absent for a plain item. `retryDropped` queues
+   * it again as a plain item that keeps this key but fires no window: the schedule has moved on.
+   */
+  schedule?: string;
 }
 
 /** A page of `listDropped`: `cursor` is `null` when there are no more. */
@@ -70,13 +75,14 @@ function isDropReason(value: string): value is GroupedDropReason {
   return value === "attempts" || value === "terminal" || value === "reaped";
 }
 
-const FIELDS_PER_DROPPED = 10;
+const FIELDS_PER_DROPPED = 11;
 
 export function toDroppedItems(flat: Array<string>): Array<GroupedDroppedItem> {
   const items: Array<GroupedDroppedItem> = [];
   for (let i = 0; i + FIELDS_PER_DROPPED - 1 < flat.length; i += FIELDS_PER_DROPPED) {
     const reason = flat[i + 7] ?? "";
     const trace = flat[i + 9] ?? "";
+    const schedule = flat[i + 10] ?? "";
     const item: GroupedDroppedItem = {
       id: String(flat[i]),
       payload: String(flat[i + 1]),
@@ -90,6 +96,9 @@ export function toDroppedItems(flat: Array<string>): Array<GroupedDroppedItem> {
     };
     if (trace !== "") {
       item.trace = trace;
+    }
+    if (schedule !== "") {
+      item.schedule = schedule;
     }
     items.push(item);
   }
