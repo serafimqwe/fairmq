@@ -210,20 +210,21 @@ interface SlotSource {
 }
 
 // One slots gauge per meter, summing every worker of a queue: two gauges with the same attributes would overwrite each other.
-const slotSources = new WeakMap<Meter, Array<SlotSource>>();
+const slotSources = new WeakMap<Meter, Set<SlotSource>>();
 
-function registerSlots(meter: Meter, source: SlotSource): void {
+function registerSlots(meter: Meter, source: SlotSource): () => void {
   const existing = slotSources.get(meter);
   if (existing) {
-    existing.push(source);
-    return;
+    existing.add(source);
+    return () => existing.delete(source);
   }
-  const sources = [source];
+  const sources = new Set([source]);
   slotSources.set(meter, sources);
   const slots: ObservableGauge = meter.createObservableGauge("fairqueue.worker.slots", {
     description: "This process's worker slots for a queue: busy running a handler, or free.",
     unit: "{slot}",
   });
+  let lastQueues = new Map<string, boolean>();
   slots.addCallback((result) => {
     const totals = new Map<string, { busy: number; free: number | undefined }>();
     for (const { queue, concurrency, busy } of sources) {
@@ -241,14 +242,31 @@ function registerSlots(meter: Meter, source: SlotSource): void {
         result.observe(free, { queue, state: "free" });
       }
     }
+    // A cumulative SDK keeps exporting a series it stopped seeing: a queue whose workers all stopped reports 0.
+    for (const [queue, hadFree] of lastQueues) {
+      if (!totals.has(queue)) {
+        result.observe(0, { queue, state: "busy" });
+        if (hadFree) {
+          result.observe(0, { queue, state: "free" });
+        }
+      }
+    }
+    lastQueues = new Map([...totals].map(([queue, { free }]) => [queue, free !== undefined]));
   });
+  return () => sources.delete(source);
+}
+
+/** `workerMetrics`' hooks, and `dispose` to stop reporting the worker's slots. */
+export interface WorkerMetrics extends Required<GroupedWorkerHooks> {
+  /** Call after `worker.stop()`: the worker's slots leave `fairqueue.worker.slots` and later events are ignored. */
+  dispose(): void;
 }
 
 /**
- * Hooks for every worker: the wait and run time of each item, and the worker's busy and free
- * slots. Combine them with your own through `combineHooks`.
+ * Hooks for one worker: the wait and run time of each item, and the worker's busy and free
+ * slots. Combine them with your own through `combineHooks`; call `dispose()` after `worker.stop()`.
  */
-export function workerMetrics(queue: GroupedQueue, opts: WorkerMetricsOptions): GroupedWorkerHooks {
+export function workerMetrics(queue: GroupedQueue, opts: WorkerMetricsOptions): WorkerMetrics {
   const { meter, groupLabel } = opts;
   const queueName = queue.options.name;
   const wait = meter.createHistogram("fairqueue.item.wait", {
@@ -262,7 +280,8 @@ export function workerMetrics(queue: GroupedQueue, opts: WorkerMetricsOptions): 
     advice: { explicitBucketBoundaries: SECONDS_BUCKETS },
   });
   const source: SlotSource = { queue: queueName, concurrency: opts.concurrency, busy: 0 };
-  registerSlots(meter, source);
+  const unregister = registerSlots(meter, source);
+  let disposed = false;
 
   function attributes(group: string): Attributes {
     const label = groupLabel?.(group);
@@ -271,12 +290,25 @@ export function workerMetrics(queue: GroupedQueue, opts: WorkerMetricsOptions): 
 
   return {
     onStart: ({ item, waitMs }) => {
+      if (disposed) {
+        return;
+      }
       source.busy += 1;
       wait.record(waitMs / 1000, attributes(item.group));
     },
     onSettled: ({ item, outcome, runMs }) => {
+      if (disposed) {
+        return;
+      }
       source.busy -= 1;
-      duration.record(runMs / 1000, { ...attributes(item.group), outcome });
+      // No handler ran, so a 0 s run would drag the histogram down.
+      if (outcome !== "skipped") {
+        duration.record(runMs / 1000, { ...attributes(item.group), outcome });
+      }
+    },
+    dispose: () => {
+      disposed = true;
+      unregister();
     },
   };
 }

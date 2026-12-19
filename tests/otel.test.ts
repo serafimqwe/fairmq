@@ -542,4 +542,43 @@ describe("workerMetrics", () => {
     expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "busy" })).toBe(2);
     expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "free" })).toBe(3);
   });
+
+  it("stops counting a disposed worker's slots, and reports 0 once its queue has none", async () => {
+    const { meter, collect } = metrics();
+    const one = workerMetrics(queue({ name: "w" }), { meter, concurrency: 2 });
+    const two = workerMetrics(queue({ name: "w" }), { meter, concurrency: 3 });
+    const bare = workerMetrics(queue({ name: "bare" }), { meter });
+    const started = { item: item("g"), waitMs: 0 };
+    one.onStart(started);
+    bare.onStart(started);
+    await collect();
+
+    one.dispose();
+    one.onSettled({ ...started, outcome: "done", runMs: 1 });
+    let all = await collect();
+    expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "busy" })).toBe(0);
+    expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "free" })).toBe(3);
+    expect(points(all, "fairqueue.item.duration")).toEqual([]);
+
+    two.dispose();
+    bare.dispose();
+    all = await collect();
+    expect(points(all, "fairqueue.worker.slots")).toEqual([
+      { value: 0, attributes: { queue: "w", state: "busy" } },
+      { value: 0, attributes: { queue: "w", state: "free" } },
+      { value: 0, attributes: { queue: "bare", state: "busy" } },
+    ]);
+  });
+
+  it("counts a skipped run's slot but records no duration for it", async () => {
+    const { meter, collect } = metrics();
+    const hooks = workerMetrics(queue({ name: "w" }), { meter, concurrency: 1 });
+    const started = { item: item("g"), waitMs: 1000 };
+    hooks.onStart(started);
+    hooks.onSettled({ ...started, outcome: "skipped", runMs: 0 });
+    const all = await collect();
+    expect(points(all, "fairqueue.item.duration")).toEqual([]);
+    expect((points(all, "fairqueue.item.wait")[0]?.value as { count: number }).count).toBe(1);
+    expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "busy" })).toBe(0);
+  });
 });
