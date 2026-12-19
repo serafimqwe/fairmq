@@ -60,8 +60,6 @@ function start(
     maxAttempts: 3,
     backoffMs: () => 0,
     log,
-    // A stop right after start may find the idle wait not yet interruptible: keep that wait short.
-    idleWaitSeconds: 1,
     handler: opts.handler ?? (async () => {}),
   });
   let stopped = false;
@@ -265,7 +263,7 @@ describe("queue.workers()", () => {
     vi.spyOn(q, "removeWorker").mockReturnValue(new Promise<boolean>(() => {}));
     const startedAt = Date.now();
     await w.stop();
-    // The 2 s unlist timeout, plus at most one 1 s idle wait that `stop` could not interrupt.
+    // The 2 s unlist timeout, and no idle wait on top of it.
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1900);
     expect(Date.now() - startedAt).toBeLessThan(4000);
   });
