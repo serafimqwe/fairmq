@@ -154,6 +154,49 @@ describe("unordered queue with delays in a shared subgroup", () => {
     expect(await q.claim(10)).toEqual([]);
   });
 
+  it("brings a retried item back after its backoff, ahead of its subgroup's backlog", async () => {
+    const q = queue();
+    const backlog = 300;
+    await add(q, "a");
+    for (let i = 0; i < backlog; i += 100) {
+      await q.addMany(
+        Array.from({ length: 100 }, (_, k) => ({
+          id: `b${i + k}`,
+          group: "g",
+          sub: "s",
+          payload: "",
+        })),
+      );
+    }
+    const order: Array<string> = [];
+    let failed = false;
+    // Drains slowly, so the backlog outlasts the backoff many times over.
+    const deadline = Date.now() + 20_000;
+    while (order.length < backlog + 2 && Date.now() < deadline) {
+      const items = await q.claim(2);
+      if (items.length === 0) {
+        await sleep(5);
+        continue;
+      }
+      for (const item of items) {
+        expect(item.claimedAt, item.id).toBeGreaterThanOrEqual(item.readyAt);
+        order.push(item.id);
+        if (item.id === "a" && !failed) {
+          failed = true;
+          await q.fail(item.id, item.token, 100, { countAttempt: true });
+        } else {
+          await q.ack(item.id, item.token);
+        }
+      }
+      await sleep(10);
+    }
+    const first = order.indexOf("a");
+    const again = order.lastIndexOf("a");
+    expect(again).toBeGreaterThan(first);
+    // Before the fix it came back only after the whole backlog.
+    expect(again).toBeLessThan(backlog / 2);
+  });
+
   it("puts a lone retried item back on its own time", async () => {
     const q = queue();
     await add(q, "a");
@@ -275,6 +318,44 @@ describe("unordered queue during a deploy with an older version", () => {
     expect(await redis.lrange(`${q.prefix}sub:g:s`, 0, -1)).toEqual(["ready"]);
     expect(ids(await q.claim(10))).toEqual(["ready"]);
     expect(await redis.zcard(`${q.prefix}subs:g`)).toBe(0);
+  });
+
+  it("scores the subgroup at its deferred item when an unscheduled run leaves it", async () => {
+    const q = queue();
+    const item = { group: "g", sub: "s", payload: "tick" };
+    await q.schedule("tick", { every: { ms: 60_000 }, item });
+    await add(q, "later", "s", 30_000);
+    await q.unschedule("tick");
+    expect(await q.groupsWaiting(10)).toEqual([]);
+    const readyAt = (await q.get("later"))?.readyAt;
+    expect(Number(await redis.zscore(`${q.prefix}subs:g`, "s"))).toBe(readyAt);
+    expect(Number(await redis.zscore(`${q.prefix}ready`, "g"))).toBe(readyAt);
+  });
+
+  it("scores the subgroup at its deferred item when a rule change moves the run", async () => {
+    const q = queue();
+    const item = { group: "g", sub: "s", payload: "tick" };
+    await q.schedule("tick", { every: { ms: 60_000 }, item });
+    await add(q, "later", "s", 30_000);
+    await q.schedule("tick", { every: { ms: 120_000 }, item });
+    expect(await q.groupsWaiting(10)).toEqual([]);
+    const poll = await q.poll(10);
+    expect(poll.items).toEqual([]);
+    expect(poll.waitMs).toBeGreaterThan(25_000);
+  });
+
+  it("checks a healthy due subgroup again only after a while, not on every reap", async () => {
+    const q = queue();
+    await add(q, "ready");
+    await add(q, "later", "s", 50);
+    // Paused, the subgroup gets no turn, so its due entry stays in the index.
+    await q.pause("g");
+    await sleep(100);
+    await q.reap();
+    const now = Number((await redis.time())[0]) * 1000;
+    expect(Number(await redis.zscore(`${q.prefix}later`, "g\0s"))).toBeGreaterThan(now + 1000);
+    await q.resume("g");
+    expect(ids(await q.claim(10))).toEqual(["later", "ready"]);
   });
 
   it("removes a schedule's deferred run that was the subgroup's last entry", async () => {

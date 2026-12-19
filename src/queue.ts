@@ -489,7 +489,8 @@ export class GroupedQueue {
   /**
    * Puts a dead letter back in the queue as a new arrival, with its payload and attempts reset
    * to 0. `false` = no dead letter with that id. Throws if the id is queued again meanwhile:
-   * `add` is idempotent by id, so the two can't both be in the queue.
+   * `add` is idempotent by id, so the two can't both be in the queue. A schedule's run comes back
+   * with its `schedule` key, but runs as a plain item: it fires no window.
    */
   async retryDropped(id: string): Promise<boolean> {
     const result = await this.redis.gqRetryDropped(

@@ -234,6 +234,29 @@ describe("the queue on a cluster", () => {
     expect((await q.list("deferred")).items).toEqual([]);
   });
 
+  it("keeps an unordered subgroup's deferred items in the queue's slot", async () => {
+    const q = queue({ ordered: false, leaseMs: 100 });
+    await q.add({ id: "ready", group: "g", sub: "s", payload: "" });
+    await q.add({ id: "later", group: "g", sub: "s", payload: "", delayMs: 200 });
+    const [ready] = await q.claim(5);
+    expect(ready?.id).toBe("ready");
+    expect(await q.claim(5)).toEqual([]);
+    expect(await q.groupStats("g")).toMatchObject({ awaiting: 0 });
+    // A retry with backoff in the shared subgroup goes through `later:` too.
+    expect(await q.fail("ready", ready?.token ?? "", 100, { countAttempt: true })).toBe(true);
+    // An older version's claim drops the marker; `reap` puts it back.
+    expect(await redis.lrem(`${q.prefix}sub:g:s`, 1, "\0later")).toBe(1);
+    await sleep(250);
+    await q.reap();
+    const got = await q.claim(5);
+    expect(got.map((i) => i.id).toSorted()).toEqual(["later", "ready"]);
+    for (const item of got) {
+      expect(item.claimedAt).toBeGreaterThanOrEqual(item.readyAt);
+      expect(await q.ack(item.id, item.token)).toBe(true);
+    }
+    expect((await q.stats()).awaiting).toBe(0);
+  });
+
   it("keeps the per-minute history in the queue's slot", async () => {
     const q = queue({ leaseMs: 100, history: { retentionMinutes: 2 } });
     await q.add({ id: "a", group: "g", sub: "s", payload: "" });
@@ -276,6 +299,26 @@ describe("a worker on a cluster", () => {
     });
     await expectIdleWakes(q, handled);
     await expectBlockedOn(await servedBy(q));
+  });
+
+  it("fires a schedule's runs, one per window", async () => {
+    const q = queue({ ordered: false });
+    const first = await q.schedule("tick", {
+      every: { ms: 200 },
+      item: { group: "g", payload: "p" },
+    });
+    const runs: Array<string> = [];
+    worker(q, async (item) => {
+      runs.push(item.id);
+    });
+    await until(() => runs.length >= 2);
+    const [once, next] = runs.map((id) => Number(id.slice("tick:".length)));
+    expect(once).toBe(first);
+    expect(next).toBeGreaterThan(first);
+    expect((next - first) % 200).toBe(0);
+    const [info] = await q.listSchedules();
+    expect(info?.lastRunAt).toBeGreaterThanOrEqual(first + 200);
+    expect(await q.unschedule("tick")).toBe(true);
   });
 
   it("loses no item when the queue's master fails over mid-run", async () => {

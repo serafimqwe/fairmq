@@ -210,6 +210,25 @@ describe("schedule", () => {
     expect((await q.listDropped()).items).toEqual([]);
   });
 
+  it("moves past a window that a worker without startScheduledRun ran and acked", async () => {
+    const q = queue();
+    const at = await q.schedule("old", { every: { ms: 300 }, item: report });
+    await sleep(at - Date.now() + 20);
+    const [run] = await q.claim(1);
+    expect(run?.id).toBe(`old:${at}`);
+    // In flight and not fired yet: the same rule keeps the window.
+    expect(await q.schedule("old", { every: { ms: 300 }, item: report })).toBe(at);
+    // A beta.2 worker acks the run without firing its window.
+    expect(await q.ack(run.id, run.token)).toBe(true);
+    const next = await q.schedule("old", { every: { ms: 300 }, item: report });
+    expect(next).toBeGreaterThan(at);
+    expect(await q.get(`old:${at}`)).toBeNull();
+    expect(await q.get(`old:${next}`)).not.toBeNull();
+    expect(await q.listSchedules()).toEqual([
+      { key: "old", every: { ms: 300 }, nextRunAt: next, lastRunAt: at },
+    ]);
+  });
+
   it("replaces the rule and moves the pending run; the same rule keeps it", async () => {
     const q = queue();
     const far = await q.schedule("move", { every: { ms: 600_000 }, item: report });

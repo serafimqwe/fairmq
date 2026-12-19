@@ -2,7 +2,7 @@
 --- @arg group
 --- @arg budget
 
--- Returns {oldestWaitMs, awaiting, exact (1/0), paused (1/0), queue paused (1/0)}.
+-- Returns {oldestAwaitingMs, awaiting, exact (1/0), paused (1/0), queue paused (1/0)}.
 local g = ARG.group
 local budget = tonumber(ARG.budget)
 local subsKey = P .. 'subs:' .. g
@@ -15,8 +15,11 @@ local due = redis.call('ZRANGEBYSCORE', subsKey, '-inf', now, 'LIMIT', 0, budget
 local awaiting = 0
 for _, s in ipairs(due) do
   awaiting = awaiting + redis.call('LLEN', subKey(g, s))
-  -- The marker is not an item: an unordered subgroup holds one while it has deferred items.
-  if redis.call('EXISTS', laterKey(g, s)) == 1 then awaiting = awaiting - 1 end
+  -- An unordered subgroup with deferred items holds the marker in their place; the due ones count.
+  local deferredDue = redis.call('ZCOUNT', laterKey(g, s), '-inf', now)
+  if deferredDue > 0 or redis.call('EXISTS', laterKey(g, s)) == 1 then
+    awaiting = awaiting - 1 + deferredDue
+  end
 end
 local exact = 1
 if #due == budget and redis.call('ZCOUNT', subsKey, '-inf', now) > budget then exact = 0 end

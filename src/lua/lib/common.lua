@@ -20,7 +20,7 @@ local function laterKey(g, s)
   return P .. 'later:' .. g .. ':' .. s
 end
 
--- In an unordered list while `later:<g>:<s>` is non-empty: `claim` checks that zset only on popping it.
+-- The head of an unordered list while `later:<g>:<s>` is non-empty: each turn checks that zset first.
 local LATER_MARK = '\0later'
 
 -- `later` indexes the subgroups with a `later:` zset, score = when `reap` should check them.
@@ -63,7 +63,7 @@ end
 local function holdLater(g, s, id, at)
   local lk = laterKey(g, s)
   redis.call('ZADD', lk, at, id)
-  if redis.call('ZCARD', lk) == 1 then redis.call('RPUSH', subKey(g, s), LATER_MARK) end
+  if redis.call('ZCARD', lk) == 1 then redis.call('LPUSH', subKey(g, s), LATER_MARK) end
   redis.call('ZADD', P .. 'later', 'LT', at, laterMember(g, s))
 end
 
@@ -86,15 +86,19 @@ local function unholdLater(g, s, id)
   return true
 end
 
--- Unordered, `id` just pushed and `len` long: a lone item waits on its subgroup's score instead.
-local function holdIfShared(g, s, id, at, now, len, atHead)
-  if at <= now or len == 1 then return end
-  if atHead then
-    redis.call('LPOP', subKey(g, s))
+-- Unordered: an item due later waits in `later:` when its subgroup holds others; alone, on the subgroup's score.
+local function pushUnordered(g, s, id, at, now, retried)
+  local sk = subKey(g, s)
+  if at > now and redis.call('LLEN', sk) > 0 then
+    holdLater(g, s, id, at)
+  elseif not retried then
+    redis.call('RPUSH', sk, id)
+  elseif redis.call('LINDEX', sk, 0) == LATER_MARK then
+    -- A retry goes first, as before `later:`, but under the marker, which stays the head.
+    redis.call('LINSERT', sk, 'AFTER', LATER_MARK, id)
   else
-    redis.call('RPOP', subKey(g, s))
+    redis.call('LPUSH', sk, id)
   end
-  holdLater(g, s, id, at)
 end
 
 -- `armed` is '<until ms>|<worker id>': the idle worker already waiting, and until when.
@@ -156,8 +160,7 @@ local function retry(id, ordered, at, countAttempt, now)
   if ordered == '1' then
     readyAt = schedule(g, s, at)
   else
-    local pushed = redis.call('LPUSH', subKey(g, s), id)
-    holdIfShared(g, s, id, at, now, pushed, true)
+    pushUnordered(g, s, id, at, now, true)
     readyAt = scheduleUnordered(g, s, at)
   end
   if readyAt then wake(readyAt, now) end

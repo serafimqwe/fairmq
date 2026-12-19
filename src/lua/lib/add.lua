@@ -11,8 +11,7 @@ local function addItem(id, g, s, payload, delayMs, cost, ordered, now, trace)
   if trace and trace ~= '' then redis.call('HSET', key, 'tr', trace) end
   redis.call('ZADD', P .. 'enq', at, id)
   if ordered ~= '1' then
-    local pushed = redis.call('RPUSH', subKey(g, s), id)
-    holdIfShared(g, s, id, at, now, pushed, false)
+    pushUnordered(g, s, id, at, now, false)
     return at, scheduleUnordered(g, s, at) or false
   end
   local readyAt = at

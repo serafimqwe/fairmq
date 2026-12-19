@@ -14,8 +14,11 @@ local key = ARG.key
 local hk = P .. 'sched:' .. key
 local now = nowMs()
 local every, at, last = unpack(redis.call('HMGET', hk, 'every', 'next', 'last'))
+-- No run is claimed before its window, so only a past one can have run.
+local ranUnfired = at and tonumber(at) <= now and not runPending(key, at)
+if ranUnfired then last = at end
 -- The same rule keeps its pending run, so a service may call `schedule` on every start.
-if every ~= ARG.every or not at then
+if every ~= ARG.every or not at or ranUnfired then
   at = ARG.nextAt
   if tonumber(at) <= now or (last and tonumber(at) <= tonumber(last)) then
     return { 0, now, last or '' }
@@ -38,6 +41,7 @@ redis.call(
   'next',
   at
 )
+if ranUnfired then redis.call('HSET', hk, 'last', last) end
 redis.call('ZADD', P .. 'sched', at, key)
 addRun(key, at, now, ARG.ordered)
 return { 1, at }

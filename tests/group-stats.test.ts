@@ -131,6 +131,18 @@ describe("groupStats", () => {
     expect(await q.groupStats("g")).toMatchObject({ paused: false, pausedAll: true });
   });
 
+  it("counts the due deferred items of an unordered subgroup like stats does", async () => {
+    const q = queue();
+    await add(q, "ready", "g", "a");
+    await add(q, "later", "g", "a", 50);
+    const [ready] = await q.claim(1);
+    expect(ready?.id).toBe("ready");
+    await q.ack(ready.id, ready.token);
+    await sleep(100);
+    expect((await q.groupStats("g")).awaiting).toBe(1);
+    expect((await q.stats()).awaiting).toBe(1);
+  });
+
   it("returns zeros for an unknown group", async () => {
     const q = queue();
     await add(q, "1", "g", "a");

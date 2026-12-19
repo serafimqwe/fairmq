@@ -1,10 +1,11 @@
 --- @include "common"
 
--- Bounds one marker's work; a subgroup with more due items keeps the marker and its turn.
+-- Bounds one marker's work; more due items stay in `later:`, still under the marker at the head.
 local PROMOTE_MAX = 100
 
--- Unordered, on popping the marker: moves what is due to the list's head, in ready order.
-local function promoteDue(g, s, sk, now)
+-- Unordered, on popping the marker: moves what is due to the head, in ready order, pops the next
+-- entry and puts the marker back on top while `later:` is non-empty. nil = nothing left to serve.
+local function passMarker(g, s, sk, now)
   local lk = laterKey(g, s)
   local due = redis.call('ZRANGEBYSCORE', lk, '-inf', now, 'LIMIT', 0, PROMOTE_MAX)
   if #due > 0 then
@@ -13,9 +14,15 @@ local function promoteDue(g, s, sk, now)
       redis.call('LPUSH', sk, due[i])
     end
   end
+  local id = redis.call('LPOP', sk)
+  -- A second marker, pushed by a repair during a deploy, ends where it meets this one.
+  while id == LATER_MARK do
+    id = redis.call('LPOP', sk)
+  end
   local first = redis.call('ZRANGE', lk, 0, 0, 'WITHSCORES')
-  if #first > 0 then redis.call('RPUSH', sk, LATER_MARK) end
+  if #first > 0 then redis.call('LPUSH', sk, LATER_MARK) end
   trackLater(g, s, first)
+  return id
 end
 
 -- After a turn that served nothing: with only the marker left, the subgroup waits for its first item.
@@ -87,12 +94,13 @@ local function claim(want, lease, ordered, rate, burst, waiter, fine)
           id = redis.call('LINDEX', sk, 0)
         else
           id = redis.call('LPOP', sk)
+          if id == LATER_MARK then
+            id = passMarker(g, s, sk, now)
+            held = not id
+          end
         end
         if not id then
-          left = true
-        elseif id == LATER_MARK then
-          promoteDue(g, s, sk, now)
-          held = true
+          left = not held
         else
           local key = P .. 'item:' .. id
           local payload, attempts, enqueuedAt, notBefore, cost, scheduleKey, trace =

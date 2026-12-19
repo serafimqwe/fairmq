@@ -4,7 +4,7 @@
 --- @arg limit
 
 -- Read-only, oldest drop first. Returns {next score, next id ('' '' = done), then per dead letter:
--- id, payload, group, sub, attempts, enq, dropped at, reason, error, trace}.
+-- id, payload, group, sub, attempts, enq, dropped at, reason, error, trace, schedule}.
 local key = P .. 'dead'
 local first, last = 0, redis.call('ZCARD', key) - 1
 if ARG.afterScore ~= '' then
@@ -22,10 +22,11 @@ if stop < first then return out end
 local page = redis.call('ZRANGE', key, first, stop, 'WITHSCORES')
 for i = 1, #page, 2 do
   local id = page[i]
+  local deadKey = P .. 'dead:' .. id
   local fields =
-    redis.call('HMGET', P .. 'dead:' .. id, 'p', 'g', 's', 'att', 'enq', 'at', 'why', 'err', 'tr')
+    redis.call('HMGET', deadKey, 'p', 'g', 's', 'att', 'enq', 'at', 'why', 'err', 'tr', 'sk')
   out[#out + 1] = id
-  for f = 1, 9 do
+  for f = 1, 10 do
     out[#out + 1] = fields[f] or ''
   end
 end
