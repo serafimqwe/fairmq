@@ -144,7 +144,9 @@ export class GroupedSchedules {
       cost,
       ordered: this.ordered,
     };
-    let after = Date.now();
+    // Valkey's clock, as every other time: the host's may run ahead (a late first run) or behind.
+    const [seconds = 0, micros = 0] = await this.redis.time();
+    let after = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
     for (let tries = 0; tries < SCHEDULE_TRIES; tries++) {
       const nextAt = await nextRunAfter(every, after, after);
       const [set, at = 0, last = ""] = await this.redis.gqSchedule(
@@ -154,7 +156,7 @@ export class GroupedSchedules {
       if (Number(set) === 1) {
         return Number(at);
       }
-      // This host's clock is behind Valkey's, or the window already fired: start from there.
+      // Valkey's clock moved past the window, or the window already fired: start from there.
       after = Math.max(Number(at), Number(last));
     }
     throw new Error(

@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Redis } from "ioredis";
 import {
   defineGroupedCommands,
@@ -356,6 +356,30 @@ describe("schedule", () => {
     expect(runTimes(seen, "cron").slice(0, 2)).toEqual([first, first + 1000]);
     expect((await q.listSchedules())[0]?.every).toEqual({ cron: "* * * * * *", tz: "UTC" });
   });
+
+  it.each([
+    { kind: "ms", shiftMs: 60_000, every: { ms: 3_600_000 } },
+    { kind: "ms", shiftMs: -60_000, every: { ms: 3_600_000 } },
+    { kind: "cron", shiftMs: 60_000, every: { cron: "*/10 * * * * *" } },
+    { kind: "cron", shiftMs: -60_000, every: { cron: "*/10 * * * * *" } },
+  ])(
+    "puts the first $kind run on Valkey's clock with the host's $shiftMs ms off",
+    async ({ shiftMs, every }) => {
+      const q = queue();
+      const hostNow = Date.now.bind(Date);
+      const before = await serverNowMs();
+      vi.spyOn(Date, "now").mockImplementation(() => hostNow() + shiftMs);
+      let first;
+      try {
+        first = await q.schedule(`shift${shiftMs}`, { every, item: report });
+      } finally {
+        vi.restoreAllMocks();
+      }
+      const after = await serverNowMs();
+      expect(first).toBeGreaterThanOrEqual(await nextRunAfter(every, before, before));
+      expect(first).toBeLessThanOrEqual(await nextRunAfter(every, after, after));
+    },
+  );
 
   it("rejects a bad rule, time zone, key or cost", async () => {
     const q = queue();
