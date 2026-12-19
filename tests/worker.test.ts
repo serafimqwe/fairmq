@@ -62,10 +62,14 @@ function recordingLog(): GroupedLogger & {
   lines: Array<LogLine>;
   messages(): Array<string>;
   fieldsOf(message: string): GroupedLogFields | undefined;
+  debugs: Array<string>;
 } {
   const lines: Array<LogLine> = [];
+  const debugs: Array<string> = [];
   return {
     lines,
+    debugs,
+    debug: (_fields, message) => debugs.push(message),
     warn: (fields, message) => lines.push({ level: "warn", message, fields }),
     error: (fields, message) => lines.push({ level: "error", message, fields }),
     messages: () => lines.map((l) => l.message),
@@ -276,6 +280,140 @@ describe("worker stop", () => {
       await stopWorker();
       expect(Date.now() - startedAt).toBeLessThan(5000);
     }
+  });
+});
+
+/** Starts `x` (plain, or a schedule's run) held on a gate, then expires and reaps its lease. */
+async function reapWhileRunning(q: GroupedQueue, scheduled: boolean, beforeReap = () => {}) {
+  let id = "x";
+  if (scheduled) {
+    // Later windows run too; only the first run is tracked.
+    const at = await q.schedule("tick", {
+      every: { ms: 1000 },
+      item: { group: "g", payload: "" },
+    });
+    id = `tick:${at}`;
+  } else {
+    await add(q, id);
+  }
+  // No renewals: the test expires the lease by hand.
+  vi.spyOn(q, "extend").mockResolvedValue([]);
+  const windows = vi.spyOn(q, "startScheduledRun");
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  const running = new Set<string>();
+  const runs: Array<number> = [];
+  const runAt: Array<number> = [];
+  const overlaps: Array<string> = [];
+  const settled: Array<GroupedSettledEvent["outcome"]> = [];
+  const started: Array<number> = [];
+  const w = start(q, {
+    concurrency: 2,
+    idleWaitSeconds: 0.2,
+    // A failed test leaves the first run held; don't wait 25 s for it.
+    drainTimeoutMs: 1000,
+    onStart: ({ item }) => {
+      if (item.id === id) {
+        started.push(item.attempts);
+      }
+    },
+    onSettled: ({ item, outcome }) => {
+      if (item.id === id) {
+        settled.push(outcome);
+      }
+    },
+    handler: async (item) => {
+      if (item.id !== id) {
+        return;
+      }
+      runs.push(item.attempts);
+      runAt.push(performance.now());
+      if (running.has(item.id)) {
+        overlaps.push(item.id);
+      }
+      running.add(item.id);
+      try {
+        await (item.attempts === 0 ? gate : undefined);
+      } finally {
+        running.delete(item.id);
+      }
+    },
+  });
+  await waitFor(() => expect(running.size).toBe(1));
+  beforeReap();
+  await redis.zadd(`${q.prefix}inflight`, 0, id);
+  // The worker's own reaper may get there first.
+  await waitFor(async () => {
+    await q.reap();
+    expect((await q.stats()).counters.reaped).toBeGreaterThan(0);
+  });
+  const windowsOf = () => windows.mock.calls.filter(([item]) => item.id === id).length;
+  return { ...w, id, release, runs, runAt, overlaps, settled, started, windowsOf };
+}
+
+describe("worker whose run outlives its lease", () => {
+  it.each([
+    ["an item", false],
+    ["a schedule's run", true],
+  ])("sends %s claimed again back until its first run ends", async (_, scheduled) => {
+    const q = queue({ leaseMs: 2000 });
+    const r = await reapWhileRunning(q, scheduled);
+    await waitFor(async () => expect((await q.stats()).counters.deferred).toBeGreaterThan(1));
+    // The deferred claims fire no hook, run no handler and open no schedule window.
+    expect(r.runs).toEqual([0]);
+    expect(r.started).toEqual([0]);
+    expect(r.settled).toEqual([]);
+    expect(r.windowsOf()).toBe(scheduled ? 1 : 0);
+    expect(r.worker.active).toBe(1);
+    expect(r.log.debugs).toEqual([
+      "grouped item claimed while still running here; putting it back until that run ends",
+    ]);
+
+    r.release();
+    // One onStart and one onSettled per handler run; the stale first run ends `lost`.
+    await waitFor(() => expect(r.settled).toEqual(["lost", "done"]));
+    expect(r.runs).toEqual([0, 1]);
+    expect(r.started).toEqual([0, 1]);
+    expect(r.overlaps).toEqual([]);
+    expect(r.windowsOf()).toBe(scheduled ? 2 : 0);
+    expect(await q.has(r.id)).toBe(false);
+    expect((await q.stats()).counters).toMatchObject({ reaped: 1, retried: 0 });
+  });
+
+  it.each([
+    ["fails", "grouped duplicate defer failed"],
+    ["finds its lease lost", "grouped lease lost; another worker owns the item"],
+  ])("logs a put-back that %s and still runs the item once", async (how, message) => {
+    const q = queue({ leaseMs: 1000 });
+    const r = await reapWhileRunning(q, false, () => {
+      const fail = vi.spyOn(q, "fail");
+      if (how === "fails") {
+        fail.mockRejectedValueOnce(new Error("connection lost"));
+      } else {
+        fail.mockResolvedValueOnce(false);
+      }
+    });
+    await waitFor(() => expect(r.log.fieldsOf(message)).toMatchObject({ itemId: "x", group: "g" }));
+    expect(r.runs).toEqual([0]);
+    r.release();
+    await waitFor(() => expect(r.settled).toEqual(["lost", "done"]), 10_000);
+    expect(r.overlaps).toEqual([]);
+  });
+
+  it("runs it again once the first run has lasted 5 leases, with a warning", async () => {
+    const q = queue({ leaseMs: 300 });
+    const r = await reapWhileRunning(q, false);
+    await waitFor(() => expect(r.runs).toEqual([0, 1]), 5000);
+    expect(r.runAt[1] - r.runAt[0]).toBeGreaterThanOrEqual(5 * 300);
+    expect(r.overlaps).toEqual([r.id]);
+    expect(r.log.fieldsOf("grouped item still running after 5 leases; running it again")).toEqual({
+      err: null,
+      itemId: r.id,
+      group: "g",
+      attempts: 1,
+    });
+    await waitFor(() => expect(r.settled).toEqual(["done"]));
+    r.release();
+    await waitFor(() => expect(r.settled).toEqual(["done", "lost"]));
   });
 });
 

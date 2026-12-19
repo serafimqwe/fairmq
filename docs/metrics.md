@@ -205,9 +205,10 @@ handler starts.
 Per handler run, how long the handler took, from `onSettled.runMs`.
 `outcome`: `done`, `retried`, `deferred`, `dropped` or `lost` (the lease
 passed to another worker, or Valkey failed the bookkeeping). A `skipped`
-run (a schedule's window already fired, or its schedule removed or
-replaced) ran no handler and is not recorded here; its wait is in
-`fairqueue.item.wait` and its slot in `fairqueue.worker.slots`.
+run (its schedule was removed or replaced) ran no handler and is not
+recorded here; its wait is in `fairqueue.item.wait` and its slot in
+`fairqueue.worker.slots`. A retried run whose window already fired runs the
+handler normally and is recorded.
 
 Both histograms advise bucket bounds from 5 ms to 10 min (`0.005, 0.01,
 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600`); a View
@@ -427,9 +428,9 @@ attempt is its own span. A dropped item keeps it in the dead letter set, and
 handler that wants it.
 
 **Scheduled runs** have no producer, so they carry no `trace` and their
-span has no link. A run that is not fired (its window already fired, or
-its schedule removed or replaced) runs no handler and ends with
-`fairqueue.outcome: "skipped"` and no error status.
+span has no link. A run whose schedule was removed or replaced runs no
+handler and ends with `fairqueue.outcome: "skipped"` and no error status; a
+retried run whose window already fired runs the handler normally.
 
 **Finding the trace of a stuck or dropped item.** `queue.get(id)`,
 `queue.list(state)` and `queue.listDropped()` return `trace` too, when the
