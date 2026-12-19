@@ -320,9 +320,10 @@ per group that enters the top N);
 `workerMetrics(queue, { meter, concurrency })` gives every worker hooks for
 item wait, duration and slots. The [metrics reference](docs/metrics.md) lists
 every instrument, its stability and the alerts in PromQL. No dashboards ship.
-For traces, `withTrace(input)` stores the producer's `traceparent` in the item,
-and `traceHooks(queue, { tracer })` traces each handler run as a consumer
-span linked to it ([Traces](docs/metrics.md#traces)).
+For traces, `withTrace(input)` stores the producer's `traceparent` in the item
+(or `traceProducer(queue, { tracer })` traces each `add` as a producer span
+and stores that one), and `traceHooks(queue, { tracer })` traces each handler
+run as a consumer span linked to it ([Traces](docs/metrics.md#traces)).
 
 **Charts without Prometheus:** `history: {}` on the queue (off by default)
 keeps the counters per minute in Valkey, for 7 days

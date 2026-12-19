@@ -281,4 +281,12 @@ export function workerMetrics(queue: GroupedQueue, opts: WorkerMetricsOptions): 
   };
 }
 
-export { traceHooks, withTrace, type TraceHooks, type TraceHooksOptions } from "./otel-trace.js";
+export {
+  traceHooks,
+  traceProducer,
+  withTrace,
+  type TraceHooks,
+  type TraceHooksOptions,
+  type TracedProducer,
+  type TraceProducerOptions,
+} from "./otel-trace.js";

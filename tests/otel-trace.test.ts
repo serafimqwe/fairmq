@@ -19,7 +19,7 @@ import {
   startGroupedWorker,
 } from "../src/index.js";
 import type { GroupedItem, GroupedSettledOutcome, GroupedWorkerOptions } from "../src/index.js";
-import { traceHooks, withTrace } from "../src/otel.js";
+import { traceHooks, traceProducer, withTrace } from "../src/otel.js";
 import type { TraceHooksOptions } from "../src/otel.js";
 import { startTestRedis } from "./redis-container.js";
 
@@ -112,6 +112,10 @@ async function until(check: () => boolean, ms = 5000): Promise<void> {
 
 function processSpans(): Array<ReadableSpan> {
   return exporter.getFinishedSpans().filter((s) => s.name === "process q");
+}
+
+function sendSpans(): Array<ReadableSpan> {
+  return exporter.getFinishedSpans().filter((s) => s.name === "send q");
 }
 
 function linkedTo(span: ReadableSpan): Array<string> {
@@ -365,5 +369,131 @@ describe("traceHooks", () => {
     expect(processSpans()).toHaveLength(1);
     expect(span?.status).toEqual({ code: SpanStatusCode.ERROR, message: "lost" });
     expect(span?.attributes["fairqueue.outcome"]).toBe("lost");
+  });
+});
+
+describe("traceProducer", () => {
+  it("traces each add as a PRODUCER span under the active one, and the run links to it", async () => {
+    const q = queue();
+    const producer = traceProducer(q, {
+      tracer,
+      messageId: true,
+      groupLabel: (group) => (group.startsWith("vip") ? "vip" : undefined),
+    });
+    const request = await produce(async () => {
+      await producer.add({ id: "a", group: "vip-1", sub: "s", payload: "a" });
+      return producer.add({ id: "b", group: "g", sub: "s", payload: "b" });
+    });
+    const [a, b] = sendSpans();
+    expect(a?.kind).toBe(SpanKind.PRODUCER);
+    expect(a?.parentSpanContext?.spanId).toBe(request.spanContext().spanId);
+    expect(a?.spanContext().traceId).toBe(request.spanContext().traceId);
+    expect(a?.attributes).toEqual({
+      "messaging.system": "fairqueue",
+      "messaging.operation.type": "send",
+      "messaging.destination.name": "q",
+      "fairqueue.queue": "q",
+      "messaging.message.id": "a",
+      "fairqueue.group": "vip",
+      "fairqueue.duplicate": false,
+    });
+    expect(b?.attributes["fairqueue.group"]).toBeUndefined();
+    expect(await producer.add({ id: "a", group: "vip-1", sub: "s", payload: "again" })).toBe(false);
+    const again = sendSpans()[2];
+    expect(again?.attributes["fairqueue.duplicate"]).toBe(true);
+    expect(again?.status.code).toBe(SpanStatusCode.UNSET);
+    expect(a?.status.code).toBe(SpanStatusCode.UNSET);
+    expect((await q.get("a"))?.trace).toBe(
+      `00-${a?.spanContext().traceId}-${a?.spanContext().spanId}-01`,
+    );
+
+    const run = work(q, async () => {}, { messageId: true });
+    await until(() => run.settled.length === 2);
+    const byId = new Map(processSpans().map((s) => [s.attributes["messaging.message.id"], s]));
+    expect(linkedTo(byId.get("a")!)).toEqual([a?.spanContext().spanId]);
+    expect(linkedTo(byId.get("b")!)).toEqual([b?.spanContext().spanId]);
+  });
+
+  it("makes the send span the run's parent with producer: parent, and works with no active span", async () => {
+    const q = queue();
+    await traceProducer(q, { tracer }).add({ id: "a", group: "g", sub: "s", payload: "a" });
+    const [send] = sendSpans();
+    expect(send?.parentSpanContext).toBeUndefined();
+    expect(send?.attributes).not.toHaveProperty("messaging.message.id");
+    const run = work(q, async () => {}, { producer: "parent" });
+    await until(() => run.settled.length === 1);
+    const [span] = processSpans();
+    expect(span?.links).toEqual([]);
+    expect(span?.parentSpanContext?.spanId).toBe(send?.spanContext().spanId);
+  });
+
+  it("traces addMany as one send span with the batch size, carried by every item", async () => {
+    const q = queue();
+    const producer = traceProducer(q, {
+      tracer,
+      messageId: true,
+      groupLabel: (group) => group.split("-")[0],
+    });
+    await q.add({ id: "old", group: "vip-0", sub: "o", payload: "" });
+    await producer.addMany([
+      { id: "old", group: "vip-0", sub: "o", payload: "" },
+      { id: "a", group: "vip-1", sub: "a", payload: "a" },
+      {
+        id: "b",
+        group: "vip-2",
+        sub: "b",
+        payload: "b",
+        trace: `00-${"a".repeat(32)}-${"b".repeat(16)}-01`,
+      },
+    ]);
+    await producer.addMany([
+      { id: "c", group: "vip-1", sub: "c", payload: "c" },
+      { id: "d", group: "other", sub: "d", payload: "d" },
+    ]);
+    const [first, second] = sendSpans();
+    expect(sendSpans()).toHaveLength(2);
+    expect(first?.kind).toBe(SpanKind.PRODUCER);
+    expect(first?.attributes).toEqual({
+      "messaging.system": "fairqueue",
+      "messaging.operation.type": "send",
+      "messaging.destination.name": "q",
+      "fairqueue.queue": "q",
+      "messaging.batch.message_count": 3,
+      "fairqueue.group": "vip",
+      "fairqueue.duplicate_count": 1,
+    });
+    expect(second?.attributes["messaging.batch.message_count"]).toBe(2);
+    expect(second?.attributes).not.toHaveProperty("fairqueue.group");
+    expect((await q.get("old"))?.trace).toBeUndefined();
+
+    const run = work(q, async () => {}, { messageId: true });
+    await until(() => run.settled.length === 5);
+    const byId = new Map(processSpans().map((s) => [s.attributes["messaging.message.id"], s]));
+    for (const id of ["a", "b"]) {
+      expect(linkedTo(byId.get(id)!)).toEqual([first?.spanContext().spanId]);
+    }
+    for (const id of ["c", "d"]) {
+      expect(linkedTo(byId.get(id)!)).toEqual([second?.spanContext().spanId]);
+    }
+    expect(byId.get("old")?.links).toEqual([]);
+  });
+
+  it("ends the span with an error status when the add fails, and rethrows", async () => {
+    const down = defineGroupedCommands(
+      new Redis(url, { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 0 }),
+    );
+    cleanups.push(async () => down.disconnect());
+    const q = new GroupedQueue(down, { name: "q", ordered: true, leaseMs: 5000 });
+    const producer = traceProducer(q, { tracer });
+    const input = { id: "a", group: "g", sub: "s", payload: "a" };
+    await expect(producer.add(input)).rejects.toThrow();
+    await expect(producer.addMany([input])).rejects.toThrow();
+    const spans = sendSpans();
+    expect(spans).toHaveLength(2);
+    for (const span of spans) {
+      expect(span.status.code).toBe(SpanStatusCode.ERROR);
+      expect(span.status.message).toMatch(/writeable/);
+      expect(span.events.map((e) => e.name)).toEqual(["exception"]);
+    }
   });
 });

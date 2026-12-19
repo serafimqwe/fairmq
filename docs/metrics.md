@@ -336,6 +336,43 @@ service uses; `tracestate` and baggage are not carried. You can also set
 (`00-<32 hex>-<16 hex>-<2 hex>`) and throw a `TypeError` on anything else,
 before writing.
 
+**A span for the send.** `withTrace` links each run to whatever span was
+active, usually the request. `traceProducer(queue, { tracer })` returns
+`add` and `addMany` that also trace the write itself, as OpenTelemetry's
+messaging conventions describe: a `PRODUCER` span `send <queue>`, a child
+of the active span, which each item stores instead. A run then links to
+the send (or is its child with `producer: "parent"`), and the trace shows
+how long the `add` took and whether it failed.
+
+```ts
+import { traceProducer } from "@jacksonserafim/fairqueue/otel";
+
+const producer = traceProducer(queue, { tracer: trace.getTracer("my-service") });
+await producer.add({ id: message.id, group: phoneId, sub: conversationId, payload });
+await producer.addMany(items);
+```
+
+`addMany` opens one `send` span per call, whatever the number of chunks,
+and every item of the batch stores that span: the conventions allow the
+send span as the items' creation context when there is no `create` span
+per item, which on a batch of thousands would cost more than the write.
+The span carries the attributes below. A failed write (Valkey down, an
+invalid input) records the exception, sets the status to `ERROR` and
+rethrows. An item that already existed is not an error: it keeps the
+`trace` of its first `add`, and the span says so in `fairqueue.duplicate`.
+
+| Attribute                       | Value                                                                  |
+| ------------------------------- | ---------------------------------------------------------------------- |
+| `messaging.system`              | `fairqueue`                                                            |
+| `messaging.operation.type`      | `send`                                                                 |
+| `messaging.destination.name`    | the queue's `name`                                                     |
+| `fairqueue.queue`               | the queue's `name`                                                     |
+| `messaging.message.id`          | `add` only: the item's `id`, only with `messageId: true`               |
+| `fairqueue.group`               | `groupLabel(group)`; on `addMany`, only when every item has that label |
+| `fairqueue.duplicate`           | `add` only: `true` when the item already existed                       |
+| `messaging.batch.message_count` | `addMany` only: the number of items                                    |
+| `fairqueue.duplicate_count`     | `addMany` only: how many items already existed                         |
+
 **Worker.** `traceHooks(queue, { tracer })` starts a `CONSUMER` span named
 `process <queue>` on `onStart` and ends it on `onSettled`, so it covers the
 handler and the item's bookkeeping. `wrap(handler)` runs the handler inside

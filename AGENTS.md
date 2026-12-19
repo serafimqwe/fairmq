@@ -139,7 +139,8 @@ Each step ends in a state you can check.
    concurrency }), yourHooks)` in every worker. Instruments and PromQL
    alerts: [docs/metrics.md](docs/metrics.md). To follow a message from
    the request to the handler, wrap each `add` input in `withTrace(input)`
-   and give the worker `traceHooks(queue, { tracer })`: its hooks through
+   (or add through `traceProducer(queue, { tracer })`, which also traces
+   the send as a span) and give the worker `traceHooks(queue, { tracer })`: its hooks through
    `combineHooks`, and `handler: tracing.wrap(handler)` ("Traces" in the
    same doc).
 
