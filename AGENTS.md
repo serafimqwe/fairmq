@@ -17,13 +17,16 @@ pnpm add @jacksonserafim/fairqueue@<beta version> ioredis
 ```
 
 Pin the exact version in `package.json` (no `^`): in a `0.x` beta, a minor
-version can change the API. Before upgrading, read the
+version can change the API. Before upgrading or rolling back, read the
 [CHANGELOG](CHANGELOG.md) between the two versions; an entry marked
-**keys** requires draining the queue before the deploy.
+**keys** requires draining the queue before the deploy ("Upgrades and
+rollbacks" in [docs/production.md](docs/production.md)).
 
 Requires Node 22+, `ioredis` 5 (peer dependency), and Redis 6.2+ or Valkey,
-standalone or in cluster mode. In cluster mode, pass an ioredis `Cluster`
-wherever a `Redis` appears below, the blocking one included ("Cluster" in
+standalone or in cluster mode. Two optional peers, needed only when used:
+`cron-parser@5` for `cron` schedules, and `@opentelemetry/api` >= 1.7 for
+the `@jacksonserafim/fairqueue/otel` entry point. In cluster mode, pass an
+ioredis `Cluster` wherever a `Redis` appears below, the blocking one included ("Cluster" in
 [docs/production.md](docs/production.md)).
 
 ## Wire it into a service
@@ -123,7 +126,7 @@ Each step ends in a state you can check.
 
    ```ts
    process.once("SIGTERM", async () => {
-     await worker.stop(); // drainTimeoutMs (25 s) below the orchestrator's grace period
+     await worker.stop(); // drainTimeoutMs (25 s) + 2 s below the orchestrator's grace period
      await Promise.all([blocking.quit(), redis.quit()]);
      process.exit(0);
    });
@@ -136,9 +139,10 @@ Each step ends in a state you can check.
    OpenTelemetry, use `@jacksonserafim/fairqueue/otel` (install
    `@opentelemetry/api`): `instrumentQueue(queue, { meter })` in exactly one
    process per queue, and `combineHooks(workerMetrics(queue, { meter,
-   concurrency }), yourHooks)` in every worker. Instruments and PromQL
-   alerts: [docs/metrics.md](docs/metrics.md). To follow a message from
-   the request to the handler, wrap each `add` input in `withTrace(input)`
+   concurrency }), yourHooks)` in every worker, calling its `dispose()`
+   after `worker.stop()`. Instruments and PromQL alerts:
+   [docs/metrics.md](docs/metrics.md). To follow a message from the request
+   to the handler, wrap each `add` input in `withTrace(input)`
    (or add through `traceProducer(queue, { tracer })`, which also traces
    the send as a span) and give the worker `traceHooks(queue, { tracer })`: its hooks through
    `combineHooks`, and `handler: tracing.wrap(handler)` ("Traces" in the

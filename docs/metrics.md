@@ -52,7 +52,18 @@ It returns `{ stop() }`, which unregisters the callback.
 
 `workerMetrics` returns `onStart`/`onSettled` hooks; combine them with
 yours through `combineHooks`. Several workers of the same queue on the same
-`meter` add up into one `fairqueue.worker.slots` series per state.
+`meter` add up into one `fairqueue.worker.slots` series per state. It also
+returns `dispose()`: call it after `worker.stop()`, so a stopped worker's
+slots leave the gauge (a process that starts and stops workers would
+otherwise keep reporting their free slots).
+
+```ts
+const metrics = workerMetrics(queue, { meter, concurrency: options.concurrency });
+const worker = startGroupedWorker({ ...options, ...combineHooks(metrics, myHooks) });
+// On shutdown:
+await worker.stop();
+metrics.dispose();
+```
 
 ## Instruments
 
@@ -192,9 +203,11 @@ handler starts.
 ### `fairqueue.item.duration`
 
 Per handler run, how long the handler took, from `onSettled.runMs`.
-`outcome`: `done`, `retried`, `deferred`, `dropped`, `lost` (the lease
-passed to another worker, or Valkey failed the bookkeeping) or `skipped` (a
-schedule's run whose schedule was removed or replaced; the handler did not run).
+`outcome`: `done`, `retried`, `deferred`, `dropped` or `lost` (the lease
+passed to another worker, or Valkey failed the bookkeeping). A `skipped`
+run (a schedule's window already fired, or its schedule removed or
+replaced) ran no handler and is not recorded here; its wait is in
+`fairqueue.item.wait` and its slot in `fairqueue.worker.slots`.
 
 Both histograms advise bucket bounds from 5 ms to 10 min (`0.005, 0.01,
 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600`); a View
@@ -242,6 +255,8 @@ into underscores, append the unit (`s` → `_seconds`; annotations such as
 | `fairqueue.queue.groups.paused` | `fairqueue_queue_groups_paused`                      |
 | `fairqueue.queue.paused`        | `fairqueue_queue_paused`                             |
 | `fairqueue.queue.dead_letters`  | `fairqueue_queue_dead_letters`                       |
+| `fairqueue.queue.workers`       | `fairqueue_queue_workers`                            |
+| `fairqueue.queue.schedules`     | `fairqueue_queue_schedules`                          |
 | `fairqueue.queue.items.settled` | `fairqueue_queue_items_settled_total`                |
 | `fairqueue.group.turn_wait`     | `fairqueue_group_turn_wait_seconds`                  |
 | `fairqueue.item.wait`           | `fairqueue_item_wait_seconds_{bucket,sum,count}`     |
@@ -253,7 +268,7 @@ Datadog) uses the instrument name instead.
 
 ## Alerts
 
-The alerts of [Going to production](production.md), §5 "Observing",, in
+The alerts of [Going to production](production.md), §5 "Observing", in
 PromQL. The thresholds are examples: set them from your SLA.
 
 ```promql
@@ -275,7 +290,8 @@ max by (queue) (fairqueue_queue_dead_letters) > 9000
 # No live worker (use for: 2m, longer than a deploy's gap).
 max by (queue) (fairqueue_queue_workers) == 0
 
-# Capacity: in flight near every worker slot for a long time (use for: 15m).
+# Capacity: in flight near every worker slot for a long time (use for: 15m). Needs `concurrency`
+# on every workerMetrics: without it the slots gauge has no free series and the ratio stays near 1.
   sum by (queue) (fairqueue_queue_items{state="inflight"})
 / sum by (queue) (fairqueue_worker_slots)
 > 0.9
@@ -370,7 +386,7 @@ rethrows. An item that already existed is not an error: it keeps the
 | `messaging.operation.name`      | `send`                                                                 |
 | `messaging.destination.name`    | the queue's `name`                                                     |
 | `fairqueue.queue`               | the queue's `name`                                                     |
-| `messaging.message.id`          | `add` only: the item's `id`, only with `messageId: true`               |
+| `messaging.message.id`          | `add` only: the item's `id`, only with `recordMessageId: true`         |
 | `fairqueue.group`               | `groupLabel(group)`; on `addMany`, only when every item has that label |
 | `fairqueue.duplicate`           | `add` only: `true` when the item already existed                       |
 | `messaging.batch.message_count` | `addMany` only: the number of items                                    |
@@ -383,17 +399,17 @@ that span, so the spans the handler starts (HTTP calls, database queries)
 nest under it; this needs a context manager, which the Node SDK registers.
 The hooks alone still trace each run, but without the nesting.
 
-| Attribute                    | Value                                                          |
-| ---------------------------- | -------------------------------------------------------------- |
-| `messaging.system`           | `fairqueue`                                                    |
-| `messaging.operation.type`   | `process`                                                      |
-| `messaging.operation.name`   | `process`                                                      |
-| `messaging.destination.name` | the queue's `name`                                             |
-| `messaging.message.id`       | the item's `id`, only with `messageId: true`                   |
-| `fairqueue.queue`            | the queue's `name`                                             |
-| `fairqueue.attempt`          | this run's attempt, from 1 (`item.attempts + 1`)               |
-| `fairqueue.group`            | `groupLabel(group)`, only when it returns a value              |
-| `fairqueue.outcome`          | `done`, `retried`, `deferred`, `dropped` or `lost`, at the end |
+| Attribute                    | Value                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------- |
+| `messaging.system`           | `fairqueue`                                                               |
+| `messaging.operation.type`   | `process`                                                                 |
+| `messaging.operation.name`   | `process`                                                                 |
+| `messaging.destination.name` | the queue's `name`                                                        |
+| `messaging.message.id`       | the item's `id`, only with `recordMessageId: true`                        |
+| `fairqueue.queue`            | the queue's `name`                                                        |
+| `fairqueue.attempt`          | this run's attempt, from 1 (`item.attempts + 1`)                          |
+| `fairqueue.group`            | `groupLabel(group)`, only when it returns a value                         |
+| `fairqueue.outcome`          | `done`, `retried`, `deferred`, `dropped`, `lost` or `skipped`, at the end |
 
 `retried`, `dropped` and `lost` set the span's status to `ERROR` and record
 the handler's exception. A `deferred` run is not an error.
@@ -411,7 +427,8 @@ attempt is its own span. A dropped item keeps it in the dead letter set, and
 handler that wants it.
 
 **Scheduled runs** have no producer, so they carry no `trace` and their
-span has no link. A run whose schedule was removed or replaced ends with
+span has no link. A run that is not fired (its window already fired, or
+its schedule removed or replaced) runs no handler and ends with
 `fairqueue.outcome: "skipped"` and no error status.
 
 **Finding the trace of a stuck or dropped item.** `queue.get(id)`,
@@ -419,7 +436,7 @@ span has no link. A run whose schedule was removed or replaced ends with
 item has one: its trace id is the second field of the `traceparent`.
 
 **Personal data.** Like `fairqueue.group`, the item's id is left out by
-default: an id may carry a phone number or an email. `messageId: true`
+default: an id may carry a phone number or an email. `recordMessageId: true`
 records it as `messaging.message.id`, so a run can be found by id.
 
 **Cost.** An item added without `trace` stores nothing extra. One with it

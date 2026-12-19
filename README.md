@@ -21,7 +21,11 @@ server's `TIME`, the only one all hosts share. A queue's keys
 live under `gq:{<name>}:`, and the hash tag keeps the queue in a single slot.
 
 This is BullMQ Pro's "Groups" pattern, built as a small, open
-engine: ~600 lines of TS and Lua, with `ioredis` as the only dependency.
+engine: about 4,000 lines of TS and Lua (about 3,000 without comments and
+blank lines), with `ioredis` as the only required dependency.
+[`cron-parser`](https://www.npmjs.com/package/cron-parser) (cron schedules)
+and [`@opentelemetry/api`](https://www.npmjs.com/package/@opentelemetry/api)
+(the `/otel` entry point) are optional peers.
 
 ## Usage
 
@@ -29,7 +33,9 @@ engine: ~600 lines of TS and Lua, with `ioredis` as the only dependency.
 pnpm add @jacksonserafim/fairqueue@beta ioredis
 ```
 
-Node 22+, Redis 6.2+ or Valkey, standalone or in cluster mode. Before production:
+Node 22+, Redis 6.2+ or Valkey, standalone or in cluster mode. Optional peers:
+`cron-parser@5`, only for `cron` schedules, and `@opentelemetry/api` >= 1.7,
+only for `@jacksonserafim/fairqueue/otel`. Before production:
 [Going to production](docs/production.md) and
 [Where to host Valkey](docs/hosting.md). An agent wiring the queue
 into a project starts with [AGENTS.md](AGENTS.md).
@@ -215,7 +221,8 @@ more attempt and, when the lease expires on the last one, drops it (`dropped`).
 
 ### Observability: pending, failing, slow
 
-**Partial.** `queue.stats()` answers in O(1), without scanning the queue:
+**Partial.** `queue.stats()` is one script of a dozen sorted-set counts and
+hash reads, O(log n) in the queue's size, without scanning the queue:
 
 - **pending:** `awaiting` (ready), `deferred` (deferred), `inflight` (in
   flight), `groups` (groups with work) and `oldestAwaitingMs` (how long
@@ -279,8 +286,8 @@ behind it. Groups with everything in flight, or with only deferred items
 shows as `rate-limited` once a `claim` has found its bucket empty.
 
 **One group's backlog:** `queue.groupStats(group)` returns
-`{ oldestWaitMs, awaiting, exact, paused, pausedAll }` on Valkey's clock.
-`oldestWaitMs` is how long the group's longest-ready subgroup has waited;
+`{ oldestAwaitingMs, awaiting, exact, paused, pausedAll }` on Valkey's clock.
+`oldestAwaitingMs` is how long the group's longest-ready subgroup has waited;
 `awaiting` sums the items of its ready subgroups, reading at most
 `GROUP_STATS_BUDGET` (1,000) of them, so a group with 50,000 subgroups costs
 under 1 ms of Valkey time. Past the budget, `awaiting` is a lower bound and
@@ -293,9 +300,12 @@ would mean scanning all of them. To see them, page through
 **Slow:** the worker's `onStart` and `onSettled` hooks measure each item.
 `waitMs` is how long the item waited ready, from `readyAt` to its claim, both
 on Valkey's clock, so a worker whose clock is off still reports it right.
-`runMs` is the handler's duration. `onSettled` fires exactly once per handler
-run, with the outcome: `done`, `retried`, `deferred`, `dropped`, or `lost` (the
-lease passed to another worker, or Valkey failed the bookkeeping).
+`runMs` is the handler's duration. `onSettled` fires exactly once per claimed
+run, after `onStart`, with the outcome: `done`, `retried`, `deferred`,
+`dropped`, `lost` (the lease passed to another worker, or Valkey failed the
+bookkeeping) or `skipped` (a schedule's run that was not fired: its window
+already fired, or its schedule was removed or replaced; no handler ran, and
+`runMs` is 0).
 
 ```ts
 startGroupedWorker({
@@ -318,8 +328,8 @@ dependency. `instrumentQueue(queue, { meter })` runs in one process per queue
 longest, by rank; their names are opt-in through `groupLabel`, at one series
 per group that enters the top N);
 `workerMetrics(queue, { meter, concurrency })` gives every worker hooks for
-item wait, duration and slots. The [metrics reference](docs/metrics.md) lists
-every instrument, its stability and the alerts in PromQL. No dashboards ship.
+item wait, duration and slots, and `dispose()` to call after `worker.stop()`.
+The [metrics reference](docs/metrics.md) lists every instrument, its stability and the alerts in PromQL. No dashboards ship.
 For traces, `withTrace(input)` stores the producer's `traceparent` in the item
 (or `traceProducer(queue, { tracer })` traces each `add` as a producer span
 and stores that one), and `traceHooks(queue, { tracer })` traces each handler
@@ -334,7 +344,7 @@ as zeros:
 ```ts
 const queue = new GroupedQueue(redis, { ...options, history: {} });
 const lastHour = await queue.history({ from: Date.now() - 3_600_000 });
-// [{ minute: 1797500000000, done: 812, dropped: 0, retried: 3, deferred: 0, reaped: 0, stale: 0 }, ...]
+// [{ minuteMs: 1797500000000, done: 812, dropped: 0, retried: 3, deferred: 0, reaped: 0, stale: 0 }, ...]
 ```
 
 `from` and `to` are epoch ms, both minutes included, at most 7 days back and
@@ -489,15 +499,16 @@ await queue.unschedule("daily-report"); // true if it existed
 - **Cron** needs the optional peer dependency
   [`cron-parser`](https://www.npmjs.com/package/cron-parser) (`pnpm add
   cron-parser@5`), loaded only when a schedule uses `cron`; `{ ms }` needs
-  nothing. `tz` is an IANA time zone, `UTC` by default. Across a daylight
-  saving change, a time that doesn't exist that day fires an hour later, and
+  nothing. It is loaded with a dynamic `import()`: if you bundle your
+  service (esbuild, webpack) without installing it, mark it external.
+  `tz` is an IANA time zone, `UTC` by default. Across a daylight saving
+  change, a time that doesn't exist that day fires an hour later, and
   a time that happens twice fires once. A 6-field rule has seconds.
 - **Each schedule gets a subgroup of its own** by default,
   `schedule:<key>`. A pending run sits in its subgroup until its time: in an
-  ordered queue it would hold back the items queued behind it, and in an
-  unordered one a ready item in the same subgroup makes it run early
-  (#57). Pass `item.sub` only to put runs in a subgroup on purpose, e.g. to
-  order them with other work.
+  ordered queue it would hold back the items queued behind it. Pass
+  `item.sub` only to put runs in a subgroup on purpose, e.g. to order them
+  with other work.
 - A consumer that claims with `queue.claim` instead of `startGroupedWorker`
   calls `queue.startScheduledRun(item)` before the handler and skips the item
   unless it returns `run`; without that, the schedule stops after this run.
@@ -548,8 +559,10 @@ Details and the key model in [`src/lua/README.md`](src/lua/README.md).
 `pnpm bench` ([`bench/`](bench/README.md)) starts worker
 processes against an empty Valkey and measures, from outside, throughput, commands per item, Valkey
 and client CPU, latency from the due time, order and per-group rate, following
-[the methodology](bench/METHODOLOGY.md). The table below was measured with the previous
-harness: median of three alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 processes × 64 slots:
+[the methodology](bench/METHODOLOGY.md). Every figure in this section was measured before
+unordered queues held delayed items in `later:` sets (#66) and has not been re-measured since.
+The table below was measured with the previous harness: median of three alternating rounds,
+Valkey 8 in Docker on an M5 Pro, 4 processes × 64 slots:
 
 | Scenario                           | Before (`d8b0b36`)      | Now                                      |
 | ---------------------------------- | ----------------------- | ---------------------------------------- |
@@ -557,7 +570,7 @@ harness: median of three alternating rounds, Valkey 8 in Docker on an M5 Pro, 4 
 | 100k ordered, 5,000 conversations  | 50.3k/s · 17.4 ms CPU/k | 49.2k/s · 19.6 ms CPU/k · 0 out of order |
 | Deferred item, p99 / max delay     | 117–174 ms / ~200 ms    | 2–3 ms / 4–14 ms                         |
 | 20 groups at 30/s, burst 2         | 12.9–15.4/s             | 30.2/s                                   |
-| 256 idle slots, calls/s            | ~61                     | 0.8                                      |
+| 256 idle slots, calls/s            | ~61                     | 0.8 (before the heartbeat)               |
 
 The cost shows up in draining the unordered queue: −14% throughput and +26% CPU
 per item. A profile (#28) shows the owner token, the counters and the
@@ -567,6 +580,11 @@ claim's fixed cost is paid per item. #28 cut three commands per item, about
 6% of that CPU. A deferred item costs ~4 scripts, versus 3.3 before: waking
 at the right time is one more round trip than waking every 100 ms. The raw
 results are in `bench/results/` (`before-*.json`, `after-*.json`).
+
+The idle row predates the worker heartbeat: an idle worker now also calls `extend` once per
+renewal interval (`leaseMs / 3`, at least 1 s) to stay listed in `workers()`, on top of its
+idle wait and its `reap` timer, so the idle calls are higher than 0.8/s; they have not been
+re-measured.
 
 ### Ceiling of one queue
 

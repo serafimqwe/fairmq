@@ -53,8 +53,8 @@ describe("groupStats", () => {
 
     const stats = await q.groupStats("g");
     expect(stats).toMatchObject({ awaiting: 3, exact: true, paused: false, pausedAll: false });
-    expect(stats.oldestWaitMs).toBeGreaterThanOrEqual(20);
-    expect(stats.oldestWaitMs).toBeLessThan(5000);
+    expect(stats.oldestAwaitingMs).toBeGreaterThanOrEqual(20);
+    expect(stats.oldestAwaitingMs).toBeLessThan(5000);
   });
 
   it("keeps counting a rate-limited group's backlog while its bucket is empty", async () => {
@@ -68,7 +68,7 @@ describe("groupStats", () => {
 
     const stats = await q.groupStats("g");
     expect(stats).toMatchObject({ awaiting: 2, exact: true });
-    expect(stats.oldestWaitMs).toBeGreaterThanOrEqual(20);
+    expect(stats.oldestAwaitingMs).toBeGreaterThanOrEqual(20);
   });
 
   it("reports a group with everything in flight as nothing awaiting", async () => {
@@ -80,7 +80,7 @@ describe("groupStats", () => {
     await q.claim(10);
 
     expect(await q.groupStats("g")).toEqual({
-      oldestWaitMs: 0,
+      oldestAwaitingMs: 0,
       awaiting: 0,
       exact: true,
       paused: false,
@@ -136,7 +136,7 @@ describe("groupStats", () => {
     await add(q, "1", "g", "a");
 
     expect(await q.groupStats("nobody")).toEqual({
-      oldestWaitMs: 0,
+      oldestAwaitingMs: 0,
       awaiting: 0,
       exact: true,
       paused: false,

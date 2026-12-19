@@ -12,7 +12,7 @@ export interface TraceHooksOptions {
    */
   groupLabel?: (group: string) => string | undefined;
   /** `true` records the item's `id` as `messaging.message.id`; off by default, as ids may carry personal data. */
-  messageId?: boolean;
+  recordMessageId?: boolean;
   /**
    * `link` (default): each run starts its own trace, linked to the producer's span. `parent`: the
    * run joins the producer's trace as its child, so a retry hours later stretches that trace.
@@ -70,7 +70,7 @@ export function traceHooks(queue: GroupedQueue, opts: TraceHooksOptions): TraceH
       "fairqueue.queue": queueName,
       "fairqueue.attempt": item.attempts + 1,
     };
-    if (opts.messageId === true) {
+    if (opts.recordMessageId === true) {
       base["messaging.message.id"] = item.id;
     }
     const label = groupLabel?.(item.group);
@@ -126,7 +126,7 @@ export interface TraceProducerOptions {
   /** As in `traceHooks`; on `addMany`, recorded only when every item has the same label. */
   groupLabel?: (group: string) => string | undefined;
   /** `true` records the item's `id` as `messaging.message.id` on `add`; a batch has no single id. */
-  messageId?: boolean;
+  recordMessageId?: boolean;
 }
 
 export interface TracedProducer {
@@ -179,7 +179,7 @@ export function traceProducer(queue: GroupedQueue, opts: TraceProducerOptions): 
   return {
     add: (input) => {
       const attributes: Attributes = {};
-      if (opts.messageId === true) {
+      if (opts.recordMessageId === true) {
         attributes["messaging.message.id"] = input.id;
       }
       const label = groupLabel?.(input.group);

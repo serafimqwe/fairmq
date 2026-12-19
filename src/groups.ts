@@ -9,7 +9,7 @@ export const GROUP_STATS_BUDGET = 1000;
  */
 export interface GroupStats {
   /** How long the group's longest-ready subgroup has been waiting for a worker; 0 = none is ready. */
-  oldestWaitMs: number;
+  oldestAwaitingMs: number;
   /** Items in the group's ready subgroups; a lower bound when `exact` is `false`. */
   awaiting: number;
   /** `false` when the group has more ready subgroups than the budget and `awaiting` stopped there. */
@@ -35,9 +35,9 @@ export interface GroupWaiting {
 export type GroupWaitingState = "ready" | "rate-limited" | "paused";
 
 export function toGroupStats(flat: Array<number>): GroupStats {
-  const [oldestWaitMs = 0, awaiting = 0, exact = 1, paused = 0, pausedAll = 0] = flat;
+  const [oldestAwaitingMs = 0, awaiting = 0, exact = 1, paused = 0, pausedAll = 0] = flat;
   return {
-    oldestWaitMs,
+    oldestAwaitingMs,
     awaiting,
     exact: exact === 1,
     paused: paused === 1,

@@ -30,8 +30,12 @@ cluster accepts undeclared keys in the declared key's slot, and the hash tag
 guarantees that one (`tests/cluster.test.ts`). Never build a key from `ARGV`
 without the prefix:
 
-- `item:<id>` hash — payload, group, subgroup, attempts, cost, deadline, and
-  the producer's `traceparent` (`tr`) only when `add` received one
+- `item:<id>` hash — payload (`p`), group (`g`), subgroup (`s`), attempts
+  (`att`), cost (`c`), when it was added (`enq`) and when it is ready (`nb`,
+  "not before": `add`'s delay, a retry's backoff or a defer, all on `TIME`);
+  the lease token (`tk`, from the first `claim` on); the producer's
+  `traceparent` (`tr`) only when `add` received one; a schedule's run also
+  has `sk` and `sp` (see `sched:<key>`)
 - `sub:<g>:<s>` FIFO list of the subgroup's ids
 - `later:<g>:<s>` zset of an unordered subgroup's items not yet due, score
   = ready at. While it exists, `sub:<g>:<s>` holds one marker (`\0later`)
@@ -44,9 +48,10 @@ without the prefix:
 - `ready` zset of groups, score = when the group can be served; a
   paused group scores at its pause's end, or is absent when the pause
   has no end
-- `bucket:<g>` hash of the group's token bucket
-- `rate:<g>` hash of the group's OWN rate and burst; without it, the
-  queue's apply (what `claim` receives)
+- `bucket:<g>` hash of the group's token bucket: tokens (`t`) at the last
+  refill (`at`)
+- `rate:<g>` hash of the group's OWN rate (`r`) and burst (`b`); without it,
+  the queue's apply (what `claim` receives)
 - `inflight` zset of items in flight, score = lease end
 - `enq` zset of awaiting items, score = ready at (metrics, `get`, `list`)
 - `wake` zset that wakes idle workers (BZPOPMIN): `now`
@@ -58,8 +63,8 @@ without the prefix:
   minutes on `TIME`), only with the `history` option; it expires
   `retention` minutes after the minute starts
 - `dead` zset of the dead letters, score = when the item was dropped
-- `dead:<id>` hash of a dead letter — payload, group, subgroup, attempts,
-  cost, enqueued at, `tr` if the item had one, dropped at (`at`), reason
+- `dead:<id>` hash of a dead letter — the item's `p`, `g`, `s`, `att`, `c`,
+  `enq`, and `tr` if it had one; dropped at (`at`), reason
   (`why`: attempts, terminal, reaped) and the last error (`err`, `name: message`, at most 200 chars).
   `ack` with outcome `dropped` moves `item:<id>` here; every drop and every
   `reap` trims at most 10 of the oldest past the count or age cap, so the
@@ -84,6 +89,9 @@ without the prefix:
   schedule's key) and `sp` (`1` until its window fires); `startRun` clears `sp`,
   sets `next` and queues the following run in one script, and `reap` never
   drops or charges a run with `sp`
+- `alias:<key>` string, the id of the item the key points to, with a TTL.
+  The one key written from TS, not Lua (`alias`, read by `hasAlias`); no
+  script reads it
 - `armed` `<time>|<worker>`: an idle worker is already waiting until that
   time, so a deferred item due later needs no
   signal; expires on its own if the worker disappears

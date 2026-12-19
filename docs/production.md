@@ -176,7 +176,8 @@ process.once("SIGINT", shutdown);
 ```
 
 `stop` stops claiming items, waits for the running ones up to
-`drainTimeoutMs` (default 25 s) and returns. **Keep `drainTimeoutMs`
+`drainTimeoutMs` (default 25 s), then takes up to 2 s more to unlist the
+worker from `queue.workers()`, and returns. **Keep `drainTimeoutMs + 2 s`
 below the orchestrator's deadline** between SIGTERM and SIGKILL
 (`terminationGracePeriodSeconds`, 30 s on Kubernetes; 30 s on ECS via
 `stopTimeout`), with headroom to close the connections.
@@ -186,10 +187,29 @@ worker's `reap` returns the item, counting an attempt. The price is the item
 running again, perhaps having already done part of the work — the reason for
 section 4.
 
-Rolling deploys are safe: keys don't change between versions of this beta,
-and each version runs its own scripts (ioredis calls them by the SHA of their
-content). If a future version changes the key format, the
-[CHANGELOG](../CHANGELOG.md) will say so.
+### Upgrades and rollbacks
+
+Each version runs its own scripts (ioredis calls them by the SHA of their
+content), so two versions can share a queue only while their key layouts
+agree. Before any upgrade or rollback, read the [CHANGELOG](../CHANGELOG.md)
+between the two versions: an entry marked **keys** changes the layout, and
+the queue must be drained before the deploy. Rolling back crosses the same
+entries in reverse.
+
+**beta.2 → beta.3.** No drain needed, and a rolling deploy is safe: `reap` on
+a beta.3 worker gives back the deferred items a beta.2 worker strands. Don't
+call `schedule()` until every worker runs beta.3: a beta.2 worker would run a
+schedule's item as a plain one and never fire the next window.
+
+**beta.3 → beta.2 (rollback)** is not safe for:
+
+- **unordered queues with delayed or retried items:** beta.2 doesn't read
+  the `later:` sets, so the items there wait forever. Stop producing delayed
+  items and wait until `deferred` is 0 in `stats()` and the items it held
+  have run before rolling back;
+- **schedules:** beta.2 doesn't fire windows. `unschedule` every schedule
+  (`listSchedules` lists them) before rolling back, and set them again after
+  the next upgrade.
 
 ## 4. The handler
 
@@ -290,7 +310,7 @@ keep aging, so a long pause trips this alert by design; export
 `stats().paused` and `pausedAll` next to it so the alert says why.
 
 To drill into one of those groups, `queue.groupStats(group)` gives its
-`oldestWaitMs`, its `awaiting` count and whether it or the queue is paused.
+`oldestAwaitingMs`, its `awaiting` count and whether it or the queue is paused.
 It reads at most 1,000 subgroups (under 1 ms of Valkey time), so call it on
 demand for a suspect group, not in a loop over every group.
 
@@ -456,7 +476,8 @@ blocking connection per shard. Check `maxclients` on each instance.
 - [ ] Dedicated blocking connection per worker, `maxRetriesPerRequest: null`
 - [ ] Producer with `enableOfflineQueue: false` in routes
 - [ ] `on("error")` on every connection
-- [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs` < orchestrator deadline
+- [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs + 2 s` < orchestrator deadline
+- [ ] Before an upgrade or rollback, the CHANGELOG's **keys** entries read ([Upgrades and rollbacks](#upgrades-and-rollbacks))
 - [ ] Handler idempotent by `item.id`
 - [ ] `deadLetter` caps sized for the memory budget, or the item stored on the last attempt if it must outlive them
 - [ ] `stats()` exported (`instrumentQueue` in one process), alerts on delay,
