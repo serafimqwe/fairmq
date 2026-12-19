@@ -2,7 +2,7 @@
 --- @arg group
 --- @arg budget
 
--- Returns {oldestWaitMs, awaiting, exact (1/0), paused (1/0), queue paused (1/0)}.
+-- Returns {oldestAwaitingMs, awaiting, exact (1/0), paused (1/0), queue paused (1/0)}.
 local g = ARG.group
 local budget = tonumber(ARG.budget)
 local subsKey = P .. 'subs:' .. g

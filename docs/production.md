@@ -199,7 +199,9 @@ entries in reverse.
 **beta.2 → beta.3.** No drain needed, and a rolling deploy is safe: `reap` on
 a beta.3 worker gives back the deferred items a beta.2 worker strands. Don't
 call `schedule()` until every worker runs beta.3: a beta.2 worker would run a
-schedule's item as a plain one and never fire the next window.
+schedule's item as a plain one and never fire the next window. If one did,
+calling `schedule()` again once every worker runs beta.3 moves the schedule
+on to its next window, without running the one that already ran.
 
 **beta.3 → beta.2 (rollback)** is not safe for:
 

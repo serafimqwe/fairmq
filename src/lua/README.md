@@ -39,11 +39,14 @@ without the prefix:
 - `sub:<g>:<s>` FIFO list of the subgroup's ids
 - `later:<g>:<s>` zset of an unordered subgroup's items not yet due, score
   = ready at. While it exists, `sub:<g>:<s>` holds one marker (`\0later`)
-  in place of those items; `claim` reads the zset only when it pops the marker
+  at its head in place of those items: each turn of the subgroup pops it,
+  moves the due items to the head, serves the next entry and puts the marker
+  back on top, so a deferred item runs on the subgroup's next turn once due
 - `later` zset indexing those subgroups, member `<g>\0<s>`, score = when to
   check it (its earliest deferred item). `reap` checks at most 100 due entries
-  per run and gives back the marker and the score a version without `later:`
-  dropped, so a rolling deploy delays those items by one reap interval at most
+  per run (reading the list's head) and gives back the marker and the score a
+  version without `later:` dropped; a healthy entry is checked again 5 s
+  later, so a rolling deploy delays those items by a few seconds at most
 - `subs:<g>` zset of the group's subgroups with work, score = ready at
 - `ready` zset of groups, score = when the group can be served; a
   paused group scores at its pause's end, or is absent when the pause
@@ -64,7 +67,7 @@ without the prefix:
   `retention` minutes after the minute starts
 - `dead` zset of the dead letters, score = when the item was dropped
 - `dead:<id>` hash of a dead letter — the item's `p`, `g`, `s`, `att`, `c`,
-  `enq`, and `tr` if it had one; dropped at (`at`), reason
+  `enq`, `tr` if it had one and `sk` if it was a schedule's run; dropped at (`at`), reason
   (`why`: attempts, terminal, reaped) and the last error (`err`, `name: message`, at most 200 chars).
   `ack` with outcome `dropped` moves `item:<id>` here; every drop and every
   `reap` trims at most 10 of the oldest past the count or age cap, so the
@@ -108,7 +111,8 @@ has its head in flight. UNORDERED mode: the head leaves on `claim`, and
 the subgroup scores at its earliest due item. An item due later goes to
 `later:<g>:<s>` when the subgroup holds others; alone, it stays in the list
 and its subgroup's score holds it. `claim` moves an item it pops before its
-`nb` there too, so no item leaves before its time.
+`nb` there too, so no item leaves before its time. A retry due at once goes
+first, under the marker, as in beta.2.
 
 The rotation: serving a group re-scores it to "now", with the
 microsecond fraction of `TIME` (plus 1 µs per item served in the same `claim`,
