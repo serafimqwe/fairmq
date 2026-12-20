@@ -24,7 +24,7 @@ concurrency:
 jobs:
   bench:
     if: github.repository == 'serafimqwe/fairmq'
-    runs-on: [self-hosted, linux, fairqueue-bench]
+    runs-on: [self-hosted, linux, fairmq-bench]
     timeout-minutes: 120
     permissions:
       contents: read
