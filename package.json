@@ -1,5 +1,5 @@
 {
-  "name": "@jacksonserafim/fairqueue",
+  "name": "fairmq",
   "version": "0.1.0-beta.2",
   "description": "Grouped job queue on Valkey/Redis: fair rotation between groups, ordering per subgroup, and a per-group rate limit at admission.",
   "keywords": [
@@ -16,7 +16,7 @@
   "author": "Jackson Vieira <jackson@getbots.com.br>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/serafimqwe/fairqueue.git"
+    "url": "git+https://github.com/serafimqwe/fairmq.git"
   },
   "files": [
     "dist",
@@ -49,12 +49,12 @@
     "typecheck": "tsc --noEmit",
     "prepack": "pnpm build",
     "example": "tsx",
-    "bench": "pnpm --filter fairqueue-bench bench",
-    "bench:servers": "pnpm --filter fairqueue-bench servers",
+    "bench": "pnpm --filter fairmq-bench bench",
+    "bench:servers": "pnpm --filter fairmq-bench servers",
     "lua": "tsx tools/build-lua.ts",
     "lua:check": "tsx tools/build-lua.ts --check",
-    "docs:dev": "pnpm --filter fairqueue-docs dev",
-    "docs:build": "pnpm --filter fairqueue-docs build",
+    "docs:dev": "pnpm --filter fairmq-docs dev",
+    "docs:build": "pnpm --filter fairmq-docs build",
     "lint": "oxlint --deny-warnings && pnpm lint:comments && pnpm lint:lua",
     "lint:comments": "tsx tools/check-comments.ts",
     "lint:lua": "tsx tools/build-lua.ts --check --emit node_modules/.cache/lua-lint && selene node_modules/.cache/lua-lint",

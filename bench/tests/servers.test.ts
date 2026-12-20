@@ -21,7 +21,7 @@ function run(throughput: number): SupportedResult {
     schema: 1,
     workload: "drain-ordered",
     title: "ordered drain",
-    driver: "fairqueue",
+    driver: "fairmq",
     driverVersion: "0.0.0",
     round: 1,
     position: 0,
@@ -133,8 +133,8 @@ describe("bench servers", () => {
     const md = serversMarkdown(sessions);
     expect(md).toContain("| valkey8 | Valkey 8.1.13 | `img@sha256:0` | skipped |");
     expect(md).toContain("| Driver | Metric | valkey8 | redis7 | redis8 |");
-    expect(md).toContain("| fairqueue | items/s | 100 | 80 | — |");
-    expect(md).toContain("| fairqueue | correctness | ok | ok | — |");
+    expect(md).toContain("| fairmq | items/s | 100 | 80 | — |");
+    expect(md).toContain("| fairmq | correctness | ok | ok | — |");
     expect(md).toContain("⚠ **The servers' settings differ**");
     expect(md).toContain("- hz: valkey8 `10`, redis7 `10`, redis8 `100`");
 

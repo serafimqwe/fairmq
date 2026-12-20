@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   bench:
-    if: github.repository == 'serafimqwe/fairqueue'
+    if: github.repository == 'serafimqwe/fairmq'
     runs-on: [self-hosted, linux, fairqueue-bench]
     timeout-minutes: 120
     permissions:
@@ -47,7 +47,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # One session per server, each pinned to two cores so the numbers don't move with whatever else
-      # the host is doing; same images and flags as bench/compose.yml. fairqueue in 5 rounds per workload.
+      # the host is doing; same images and flags as bench/compose.yml. FairMQ in 5 rounds per workload.
       - name: bench every server
         run: |
           status=0
@@ -61,7 +61,7 @@ jobs:
               --entrypoint "$BENCH_SERVER_BIN" "$BENCH_SERVER_IMAGE" \
               --maxmemory 4gb --maxmemory-policy noeviction --save "" --appendonly no
             until docker exec "$VALKEY" "$BENCH_SERVER_CLI" ping | grep -q PONG; do sleep 0.2; done
-            pnpm bench --server "$server" --drivers fairqueue --out "bench/results/ci/$server" || status=1
+            pnpm bench --server "$server" --drivers fairmq --out "bench/results/ci/$server" || status=1
             docker rm -f "$VALKEY"
           done
           exit "$status"
@@ -98,7 +98,7 @@ jobs:
             args=(--current "bench/results/ci/$server")
             if [ -d "$base" ]; then args+=(--baseline "$base"); fi
             echo "## $server" | tee -a "$GITHUB_STEP_SUMMARY"
-            pnpm --silent --filter fairqueue-bench compare "${args[@]}" > compare.md || status=1
+            pnpm --silent --filter fairmq-bench compare "${args[@]}" > compare.md || status=1
             tee -a "$GITHUB_STEP_SUMMARY" < compare.md
           done
           exit "$status"
@@ -106,7 +106,7 @@ jobs:
       - if: always() && hashFiles('bench/results/ci/*/env.json') != ''
         name: servers side by side
         run: |
-          pnpm --silent --filter fairqueue-bench servers --combine bench/results/ci > /dev/null
+          pnpm --silent --filter fairmq-bench servers --combine bench/results/ci > /dev/null
           cat bench/results/ci/summary.md >> "$GITHUB_STEP_SUMMARY"
 
       # Uploaded even when the comparison fails, so the numbers can be inspected;

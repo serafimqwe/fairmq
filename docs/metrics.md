@@ -1,16 +1,16 @@
 # Metrics reference
 
-`@jacksonserafim/fairqueue/otel` turns `queue.stats()`, `queue.groupsWaiting(n)`
+`fairmq/otel` turns `queue.stats()`, `queue.groupsWaiting(n)`
 and the worker hooks into OpenTelemetry instruments. Through the OTel
 Collector they reach Prometheus, Grafana, Datadog or any other backend,
-without an exporter of your own. fairqueue ships no dashboards: build yours
+without an exporter of your own. FairMQ ships no dashboards: build yours
 on the instruments below.
 
 ## Setup
 
 `@opentelemetry/api` (1.7 or later) is an optional peer dependency: install
 it, and an SDK that exports somewhere, only if you use this entry point. The
-core entry (`@jacksonserafim/fairqueue`) never imports it.
+core entry (`fairmq`) never imports it.
 
 ```bash
 pnpm add @opentelemetry/api @opentelemetry/sdk-metrics
@@ -18,8 +18,8 @@ pnpm add @opentelemetry/api @opentelemetry/sdk-metrics
 
 ```ts
 import { metrics } from "@opentelemetry/api";
-import { combineHooks, startGroupedWorker } from "@jacksonserafim/fairqueue";
-import { instrumentQueue, workerMetrics } from "@jacksonserafim/fairqueue/otel";
+import { combineHooks, startGroupedWorker } from "fairmq";
+import { instrumentQueue, workerMetrics } from "fairmq/otel";
 
 const meter = metrics.getMeter("my-service");
 
@@ -52,7 +52,7 @@ It returns `{ stop() }`, which unregisters the callback.
 
 `workerMetrics` returns `onStart`/`onSettled` hooks; combine them with
 yours through `combineHooks`. Several workers of the same queue on the same
-`meter` add up into one `fairqueue.worker.slots` series per state. It also
+`meter` add up into one `fairmq.worker.slots` series per state. It also
 returns `dispose()`: call it after `worker.stop()`, so a stopped worker's
 slots leave the gauge (a process that starts and stops workers would
 otherwise keep reporting their free slots).
@@ -67,62 +67,62 @@ metrics.dispose();
 
 ## Instruments
 
-Every name is under `fairqueue.*`. A **stable** instrument keeps its name,
+Every name is under `fairmq.*`. A **stable** instrument keeps its name,
 unit and attributes within a major version; renaming one is a breaking
 change. An **experimental** one may still change in a minor version.
 
-| Instrument                      | Type              | Unit         | Attributes                                | Stability    | Exported by     |
-| ------------------------------- | ----------------- | ------------ | ----------------------------------------- | ------------ | --------------- |
-| `fairqueue.queue.items`         | ObservableGauge   | `{item}`     | `queue`, `state`                          | stable       | the one process |
-| `fairqueue.queue.groups`        | ObservableGauge   | `{group}`    | `queue`                                   | stable       | the one process |
-| `fairqueue.queue.oldest_wait`   | ObservableGauge   | `s`          | `queue`                                   | stable       | the one process |
-| `fairqueue.queue.groups.paused` | ObservableGauge   | `{group}`    | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.paused`        | ObservableGauge   | (none)       | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.dead_letters`  | ObservableGauge   | `{item}`     | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.workers`       | ObservableGauge   | `{worker}`   | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.schedules`     | ObservableGauge   | `{schedule}` | `queue`                                   | experimental | the one process |
-| `fairqueue.queue.items.settled` | ObservableCounter | `{item}`     | `queue`, `outcome`                        | stable       | the one process |
-| `fairqueue.group.turn_wait`     | ObservableGauge   | `s`          | `queue`, `state`, `rank` or `group_label` | experimental | the one process |
-| `fairqueue.item.wait`           | Histogram         | `s`          | `queue`, `group_label`?                   | stable       | every worker    |
-| `fairqueue.item.duration`       | Histogram         | `s`          | `queue`, `outcome`, `group_label`?        | stable       | every worker    |
-| `fairqueue.worker.slots`        | ObservableGauge   | `{slot}`     | `queue`, `state`                          | experimental | every worker    |
+| Instrument                   | Type              | Unit         | Attributes                                | Stability    | Exported by     |
+| ---------------------------- | ----------------- | ------------ | ----------------------------------------- | ------------ | --------------- |
+| `fairmq.queue.items`         | ObservableGauge   | `{item}`     | `queue`, `state`                          | stable       | the one process |
+| `fairmq.queue.groups`        | ObservableGauge   | `{group}`    | `queue`                                   | stable       | the one process |
+| `fairmq.queue.oldest_wait`   | ObservableGauge   | `s`          | `queue`                                   | stable       | the one process |
+| `fairmq.queue.groups.paused` | ObservableGauge   | `{group}`    | `queue`                                   | experimental | the one process |
+| `fairmq.queue.paused`        | ObservableGauge   | (none)       | `queue`                                   | experimental | the one process |
+| `fairmq.queue.dead_letters`  | ObservableGauge   | `{item}`     | `queue`                                   | experimental | the one process |
+| `fairmq.queue.workers`       | ObservableGauge   | `{worker}`   | `queue`                                   | experimental | the one process |
+| `fairmq.queue.schedules`     | ObservableGauge   | `{schedule}` | `queue`                                   | experimental | the one process |
+| `fairmq.queue.items.settled` | ObservableCounter | `{item}`     | `queue`, `outcome`                        | stable       | the one process |
+| `fairmq.group.turn_wait`     | ObservableGauge   | `s`          | `queue`, `state`, `rank` or `group_label` | experimental | the one process |
+| `fairmq.item.wait`           | Histogram         | `s`          | `queue`, `group_label`?                   | stable       | every worker    |
+| `fairmq.item.duration`       | Histogram         | `s`          | `queue`, `outcome`, `group_label`?        | stable       | every worker    |
+| `fairmq.worker.slots`        | ObservableGauge   | `{slot}`     | `queue`, `state`                          | experimental | every worker    |
 
 `queue` is the queue's `name`. `group_label` is present only when
 `groupLabel` returns a value. The pause, dead letter and worker gauges are
 experimental because `pause`, the dead letter set and worker liveness are new.
 
-### `fairqueue.queue.items`
+### `fairmq.queue.items`
 
 Items in the queue, from `stats()`. `state`: `awaiting` (ready to claim),
 `deferred` (ready later: a delay, a backoff, a `GroupedDefer`) or
 `inflight` (claimed, under a lease).
 
-### `fairqueue.queue.groups`
+### `fairmq.queue.groups`
 
 Groups with work in the queue, from `stats().groups`.
 
-### `fairqueue.queue.oldest_wait`
+### `fairmq.queue.oldest_wait`
 
 How long the oldest ready item has waited, in seconds: the queue's lag,
 from `stats().oldestAwaitingMs`. 0 when nothing is ready.
 
-### `fairqueue.queue.groups.paused`
+### `fairmq.queue.groups.paused`
 
 Groups paused now by `pause`, with or without work, from `stats().paused`.
 
-### `fairqueue.queue.paused`
+### `fairmq.queue.paused`
 
 `1` while `pauseAll` is in effect, `0` otherwise, from `stats().pausedAll`.
 A paused group's items keep aging, so put both pause gauges next to the
 lag alert: they say why it fired.
 
-### `fairqueue.queue.dead_letters`
+### `fairmq.queue.dead_letters`
 
 Dropped items kept in the dead letter set now, from `stats().deadLetters`.
 A gauge, not a counter: `retryDropped`, `purgeDropped` and the caps remove
 items. The drop rate is `items.settled{outcome="dropped"}`.
 
-### `fairqueue.queue.workers`
+### `fairmq.queue.workers`
 
 Live workers, from `stats().workers`: those with a heartbeat in their last
 three renewal intervals (`max(3 s, ~leaseMs)`). A worker that stops leaves
@@ -130,13 +130,13 @@ at once; one that is killed leaves about one lease later. Workers on a
 version without heartbeats are not counted. `queue.workers()` lists them
 with host, pid, concurrency and load.
 
-### `fairqueue.queue.schedules`
+### `fairmq.queue.schedules`
 
 Schedules set with `queue.schedule`, from `stats().schedules` (O(1)). Each
-has one run in the queue, counted in `fairqueue.queue.items` like any item.
+has one run in the queue, counted in `fairmq.queue.items` like any item.
 `queue.listSchedules()` lists them with their next and last run.
 
-### `fairqueue.queue.items.settled`
+### `fairmq.queue.items.settled`
 
 Items settled since the queue's keys were created, from `stats().counters`:
 a monotonic counter, so the rate is the derivative. `outcome`: `done`,
@@ -146,7 +146,7 @@ the reaper) or `stale` (an `ack`/`fail` from a worker that had lost the
 lease). The counters live in Valkey, so they survive a process restart and
 reset only when the queue's keys are deleted.
 
-### `fairqueue.group.turn_wait`
+### `fairmq.group.turn_wait`
 
 The `n` groups waiting longest for their turn, from `groupsWaiting(n)`.
 `state: "ready"`: the group has an item due and waits for a worker; the
@@ -154,7 +154,7 @@ value is how long. `state: "rate-limited"`: the group waits for its
 bucket's next token; the value is the time until that token. `state:
 "paused"`: the group is held by `pause(group, untilMs)`; the value is the
 time until it resumes. A group paused with no end (`waitingMs: -1`) has no
-time to report and is left out: `fairqueue.queue.groups.paused` counts it.
+time to report and is left out: `fairmq.queue.groups.paused` counts it.
 A group with everything in flight, or with only deferred items, is not
 waiting for a turn and is not reported.
 
@@ -193,21 +193,21 @@ been in the top `n`, times its states. Name only a bounded set (an
 allowlist, a tier), or use `queue.groupsWaiting(n)` by hand when an alert
 fires to see who is behind.
 
-### `fairqueue.item.wait`
+### `fairmq.item.wait`
 
 Per item, how long it waited ready before a worker claimed it, from
 `onStart.waitMs` (from `readyAt` to the claim, both on Valkey's clock, so a
 worker with a skewed clock still reports it right). Recorded when the
 handler starts.
 
-### `fairqueue.item.duration`
+### `fairmq.item.duration`
 
 Per handler run, how long the handler took, from `onSettled.runMs`.
 `outcome`: `done`, `retried`, `deferred`, `dropped` or `lost` (the lease
 passed to another worker, or Valkey failed the bookkeeping). A `skipped`
 run (its schedule was removed or replaced) ran no handler and is not
-recorded here; its wait is in `fairqueue.item.wait` and its slot in
-`fairqueue.worker.slots`. A retried run whose window already fired runs the
+recorded here; its wait is in `fairmq.item.wait` and its slot in
+`fairmq.worker.slots`. A retried run whose window already fired runs the
 handler normally and is recorded.
 
 Both histograms advise bucket bounds from 5 ms to 10 min (`0.005, 0.01,
@@ -219,7 +219,7 @@ tier, a region, an allowlisted tenant. Returning `undefined` leaves the label
 out. Never return the group itself when the set of groups is open: every
 distinct value is a new series in every bucket.
 
-### `fairqueue.worker.slots`
+### `fairmq.worker.slots`
 
 This process's worker slots for a queue. `state: "busy"`: running a
 handler. `state: "free"`: `concurrency` minus busy, reported only when
@@ -233,7 +233,7 @@ by `queue.history({ from, to })` from any process (a reader needs no
 option), for teams that chart the queue without a
 metrics stack. The adapter does not export it, on purpose:
 
-- `fairqueue.queue.items.settled` already carries the same counts; the
+- `fairmq.queue.items.settled` already carries the same counts; the
   backend's rate over it gives the same per-minute series, at any
   resolution and kept as long as the backend keeps it.
 - A bucket is complete only when its minute ends, so exporting it would
@@ -248,21 +248,21 @@ The Prometheus exporter and the Collector's Prometheus exporter turn dots
 into underscores, append the unit (`s` → `_seconds`; annotations such as
 `{item}` are dropped) and `_total` to counters:
 
-| Instrument                      | Prometheus series                                    |
-| ------------------------------- | ---------------------------------------------------- |
-| `fairqueue.queue.items`         | `fairqueue_queue_items`                              |
-| `fairqueue.queue.groups`        | `fairqueue_queue_groups`                             |
-| `fairqueue.queue.oldest_wait`   | `fairqueue_queue_oldest_wait_seconds`                |
-| `fairqueue.queue.groups.paused` | `fairqueue_queue_groups_paused`                      |
-| `fairqueue.queue.paused`        | `fairqueue_queue_paused`                             |
-| `fairqueue.queue.dead_letters`  | `fairqueue_queue_dead_letters`                       |
-| `fairqueue.queue.workers`       | `fairqueue_queue_workers`                            |
-| `fairqueue.queue.schedules`     | `fairqueue_queue_schedules`                          |
-| `fairqueue.queue.items.settled` | `fairqueue_queue_items_settled_total`                |
-| `fairqueue.group.turn_wait`     | `fairqueue_group_turn_wait_seconds`                  |
-| `fairqueue.item.wait`           | `fairqueue_item_wait_seconds_{bucket,sum,count}`     |
-| `fairqueue.item.duration`       | `fairqueue_item_duration_seconds_{bucket,sum,count}` |
-| `fairqueue.worker.slots`        | `fairqueue_worker_slots`                             |
+| Instrument                   | Prometheus series                                 |
+| ---------------------------- | ------------------------------------------------- |
+| `fairmq.queue.items`         | `fairmq_queue_items`                              |
+| `fairmq.queue.groups`        | `fairmq_queue_groups`                             |
+| `fairmq.queue.oldest_wait`   | `fairmq_queue_oldest_wait_seconds`                |
+| `fairmq.queue.groups.paused` | `fairmq_queue_groups_paused`                      |
+| `fairmq.queue.paused`        | `fairmq_queue_paused`                             |
+| `fairmq.queue.dead_letters`  | `fairmq_queue_dead_letters`                       |
+| `fairmq.queue.workers`       | `fairmq_queue_workers`                            |
+| `fairmq.queue.schedules`     | `fairmq_queue_schedules`                          |
+| `fairmq.queue.items.settled` | `fairmq_queue_items_settled_total`                |
+| `fairmq.group.turn_wait`     | `fairmq_group_turn_wait_seconds`                  |
+| `fairmq.item.wait`           | `fairmq_item_wait_seconds_{bucket,sum,count}`     |
+| `fairmq.item.duration`       | `fairmq_item_duration_seconds_{bucket,sum,count}` |
+| `fairmq.worker.slots`        | `fairmq_worker_slots`                             |
 
 A backend that keeps OTel names as they are (UTF-8 names in Prometheus 3,
 Datadog) uses the instrument name instead.
@@ -274,32 +274,32 @@ PromQL. The thresholds are examples: set them from your SLA.
 
 ```promql
 # Lag: the oldest ready item has waited longer than the SLA (60 s).
-max by (queue) (fairqueue_queue_oldest_wait_seconds) > 60
+max by (queue) (fairmq_queue_oldest_wait_seconds) > 60
 
 # Drops, sustained (use for: 15m on the rule).
-sum by (queue) (rate(fairqueue_queue_items_settled_total{outcome="dropped"}[10m])) > 0
+sum by (queue) (rate(fairmq_queue_items_settled_total{outcome="dropped"}[10m])) > 0
 
 # Reaped leases, sustained: processes dying with items in flight.
-sum by (queue) (rate(fairqueue_queue_items_settled_total{outcome="reaped"}[10m])) > 0
+sum by (queue) (rate(fairmq_queue_items_settled_total{outcome="reaped"}[10m])) > 0
 
 # Stale acks: short lease or a blocked event loop.
-sum by (queue) (increase(fairqueue_queue_items_settled_total{outcome="stale"}[10m])) > 0
+sum by (queue) (increase(fairmq_queue_items_settled_total{outcome="stale"}[10m])) > 0
 
 # Dead letters near the cap (deadLetter.maxCount, 10 000 here): the oldest are being trimmed.
-max by (queue) (fairqueue_queue_dead_letters) > 9000
+max by (queue) (fairmq_queue_dead_letters) > 9000
 
 # No live worker (use for: 2m, longer than a deploy's gap).
-max by (queue) (fairqueue_queue_workers) == 0
+max by (queue) (fairmq_queue_workers) == 0
 
 # Capacity: in flight near every worker slot for a long time (use for: 15m). Needs `concurrency`
 # on every workerMetrics: without it the slots gauge has no free series and the ratio stays near 1.
-  sum by (queue) (fairqueue_queue_items{state="inflight"})
-/ sum by (queue) (fairqueue_worker_slots)
+  sum by (queue) (fairmq_queue_items{state="inflight"})
+/ sum by (queue) (fairmq_worker_slots)
 > 0.9
 ```
 
 Valkey's own memory (> 70% of `maxmemory`) comes from your Valkey exporter
-or provider, not from fairqueue.
+or provider, not from FairMQ.
 
 `queue.groupStats(group)` (one group's backlog and oldest wait) has no
 instrument: it answers about a group you already know, so call it when an
@@ -309,14 +309,14 @@ Queries that help when an alert fires:
 
 ```promql
 # How far behind the top groups are, and whether for a worker, their rate or a pause.
-max by (queue, state, rank) (fairqueue_group_turn_wait_seconds) > 0
+max by (queue, state, rank) (fairmq_group_turn_wait_seconds) > 0
 
 # Whether a pause explains the lag.
-max by (queue) (fairqueue_queue_paused) > 0 or max by (queue) (fairqueue_queue_groups_paused) > 0
+max by (queue) (fairmq_queue_paused) > 0 or max by (queue) (fairmq_queue_groups_paused) > 0
 
 # p99 wait for a worker, and p99 handler time by outcome.
-histogram_quantile(0.99, sum by (queue, le) (rate(fairqueue_item_wait_seconds_bucket[5m])))
-histogram_quantile(0.99, sum by (queue, outcome, le) (rate(fairqueue_item_duration_seconds_bucket[5m])))
+histogram_quantile(0.99, sum by (queue, le) (rate(fairmq_item_wait_seconds_bucket[5m])))
+histogram_quantile(0.99, sum by (queue, outcome, le) (rate(fairmq_item_duration_seconds_bucket[5m])))
 ```
 
 ## Traces
@@ -327,8 +327,8 @@ in the item; the worker opens a span per run, linked to it.
 
 ```ts
 import { trace } from "@opentelemetry/api";
-import { combineHooks, startGroupedWorker } from "@jacksonserafim/fairqueue";
-import { traceHooks, withTrace, workerMetrics } from "@jacksonserafim/fairqueue/otel";
+import { combineHooks, startGroupedWorker } from "fairmq";
+import { traceHooks, withTrace, workerMetrics } from "fairmq/otel";
 
 // Producer, inside the request's span: `withTrace` copies its traceparent into `trace`.
 await queue.add(withTrace({ id: message.id, group: phoneId, sub: conversationId, payload }));
@@ -362,7 +362,7 @@ the send (or is its child with `producer: "parent"`), and the trace shows
 how long the `add` took and whether it failed.
 
 ```ts
-import { traceProducer } from "@jacksonserafim/fairqueue/otel";
+import { traceProducer } from "fairmq/otel";
 
 const producer = traceProducer(queue, { tracer: trace.getTracer("my-service") });
 await producer.add({ id: message.id, group: phoneId, sub: conversationId, payload });
@@ -378,20 +378,20 @@ per item, which on a batch of thousands would cost more than the write.
 The span carries the attributes below. A failed write (Valkey down, an
 invalid input) records the exception, sets the status to `ERROR` and
 rethrows. An item that already existed is not an error: it keeps the
-`trace` of its first `add`, and the span says so in `fairqueue.duplicate`.
+`trace` of its first `add`, and the span says so in `fairmq.duplicate`.
 
 | Attribute                       | Value                                                                  |
 | ------------------------------- | ---------------------------------------------------------------------- |
-| `messaging.system`              | `fairqueue`                                                            |
+| `messaging.system`              | `fairmq`                                                               |
 | `messaging.operation.type`      | `send`                                                                 |
 | `messaging.operation.name`      | `send`                                                                 |
 | `messaging.destination.name`    | the queue's `name`                                                     |
-| `fairqueue.queue`               | the queue's `name`                                                     |
+| `fairmq.queue`                  | the queue's `name`                                                     |
 | `messaging.message.id`          | `add` only: the item's `id`, only with `recordMessageId: true`         |
-| `fairqueue.group`               | `groupLabel(group)`; on `addMany`, only when every item has that label |
-| `fairqueue.duplicate`           | `add` only: `true` when the item already existed                       |
+| `fairmq.group`                  | `groupLabel(group)`; on `addMany`, only when every item has that label |
+| `fairmq.duplicate`              | `add` only: `true` when the item already existed                       |
 | `messaging.batch.message_count` | `addMany` only: the number of items                                    |
-| `fairqueue.duplicate_count`     | `addMany` only: how many items already existed                         |
+| `fairmq.duplicate_count`        | `addMany` only: how many items already existed                         |
 
 **Worker.** `traceHooks(queue, { tracer })` starts a `CONSUMER` span named
 `process <queue>` on `onStart` and ends it on `onSettled`, so it covers the
@@ -402,15 +402,15 @@ The hooks alone still trace each run, but without the nesting.
 
 | Attribute                    | Value                                                                     |
 | ---------------------------- | ------------------------------------------------------------------------- |
-| `messaging.system`           | `fairqueue`                                                               |
+| `messaging.system`           | `fairmq`                                                                  |
 | `messaging.operation.type`   | `process`                                                                 |
 | `messaging.operation.name`   | `process`                                                                 |
 | `messaging.destination.name` | the queue's `name`                                                        |
 | `messaging.message.id`       | the item's `id`, only with `recordMessageId: true`                        |
-| `fairqueue.queue`            | the queue's `name`                                                        |
-| `fairqueue.attempt`          | this run's attempt, from 1 (`item.attempts + 1`)                          |
-| `fairqueue.group`            | `groupLabel(group)`, only when it returns a value                         |
-| `fairqueue.outcome`          | `done`, `retried`, `deferred`, `dropped`, `lost` or `skipped`, at the end |
+| `fairmq.queue`               | the queue's `name`                                                        |
+| `fairmq.attempt`             | this run's attempt, from 1 (`item.attempts + 1`)                          |
+| `fairmq.group`               | `groupLabel(group)`, only when it returns a value                         |
+| `fairmq.outcome`             | `done`, `retried`, `deferred`, `dropped`, `lost` or `skipped`, at the end |
 
 `retried`, `dropped` and `lost` set the span's status to `ERROR` and record
 the handler's exception. A `deferred` run is not an error.
@@ -429,14 +429,14 @@ handler that wants it.
 
 **Scheduled runs** have no producer, so they carry no `trace` and their
 span has no link. A run whose schedule was removed or replaced runs no
-handler and ends with `fairqueue.outcome: "skipped"` and no error status; a
+handler and ends with `fairmq.outcome: "skipped"` and no error status; a
 retried run whose window already fired runs the handler normally.
 
 **Finding the trace of a stuck or dropped item.** `queue.get(id)`,
 `queue.list(state)` and `queue.listDropped()` return `trace` too, when the
 item has one: its trace id is the second field of the `traceparent`.
 
-**Personal data.** Like `fairqueue.group`, the item's id is left out by
+**Personal data.** Like `fairmq.group`, the item's id is left out by
 default: an id may carry a phone number or an email. `recordMessageId: true`
 records it as `messaging.message.id`, so a run can be found by id.
 

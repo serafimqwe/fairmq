@@ -13,8 +13,8 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["node"],
     "paths": {
-      "@jacksonserafim/fairqueue": ["./src/index.ts"],
-      "@jacksonserafim/fairqueue/otel": ["./src/otel.ts"]
+      "fairmq": ["./src/index.ts"],
+      "fairmq/otel": ["./src/otel.ts"]
     }
   },
   "include": ["src/**/*", "tests/**/*", "examples/**/*", "bench/**/*", "tools/**/*"],

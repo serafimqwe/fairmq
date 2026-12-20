@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { defineConfig } from "vitepress";
 import type { DefaultTheme, MarkdownRenderer } from "vitepress";
 
-const REPO = "https://github.com/serafimqwe/fairqueue";
+const REPO = "https://github.com/serafimqwe/fairmq";
 
 /** The root Markdown files that are also site pages, by the page they become. */
 const PAGES: Record<string, string> = {
@@ -64,10 +64,10 @@ function apiSidebar(): Array<DefaultTheme.SidebarItem> {
 }
 
 export default defineConfig({
-  title: "fairqueue",
+  title: "FairMQ",
   description:
     "Grouped job queue on Valkey/Redis: fair rotation between groups, ordering per subgroup, and a per-group rate limit at admission.",
-  base: "/fairqueue/",
+  base: "/fairmq/",
   cleanUrls: true,
   lastUpdated: true,
   srcExclude: ["README.md"],
@@ -111,7 +111,7 @@ export default defineConfig({
           "contributing.md": "CONTRIBUTING.md",
         };
         const path = root[filePath] ?? `docs/${filePath}`;
-        return `https://github.com/serafimqwe/fairqueue/edit/main/${path}`;
+        return `https://github.com/serafimqwe/fairmq/edit/main/${path}`;
       },
     },
     search: { provider: "local" },

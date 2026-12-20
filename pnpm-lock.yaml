@@ -68,12 +68,12 @@ importers:
 
   bench:
     dependencies:
-      '@jacksonserafim/fairqueue':
-        specifier: workspace:*
-        version: link:..
       bullmq:
         specifier: 6.7.15
         version: 6.7.15(ioredis@5.10.1)
+      fairmq:
+        specifier: workspace:*
+        version: link:..
       groupmq:
         specifier: 1.1.0
         version: 1.1.0(ioredis@5.10.1)

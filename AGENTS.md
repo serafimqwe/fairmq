@@ -1,7 +1,7 @@
-# fairqueue for agents
+# FairMQ for agents
 
-How to install `@jacksonserafim/fairqueue` and wire it into a project. To
-work on fairqueue itself, start from the "Development" section of the
+How to install `fairmq` and wire it into a project. To
+work on FairMQ itself, start from the "Development" section of the
 [README](README.md) and [CONTRIBUTING](CONTRIBUTING.md), and write commit
 messages, docs and code comments in English. Comments say why, in one line:
 see "Comments" in CONTRIBUTING.
@@ -12,8 +12,8 @@ The latest version is on the `beta` dist-tag. Check it before installing,
 because the version you remember may be stale:
 
 ```bash
-npm view @jacksonserafim/fairqueue dist-tags   # { beta: '0.1.0-beta.N', ... }
-pnpm add @jacksonserafim/fairqueue@<beta version> ioredis
+npm view fairmq dist-tags   # { beta: '0.1.0-beta.N', ... }
+pnpm add fairmq@<beta version> ioredis
 ```
 
 Pin the exact version in `package.json` (no `^`): in a `0.x` beta, a minor
@@ -25,7 +25,7 @@ rollbacks" in [docs/production.md](docs/production.md)).
 Requires Node 22+, `ioredis` 5 (peer dependency), and Redis 6.2+ or Valkey,
 standalone or in cluster mode. Two optional peers, needed only when used:
 `cron-parser@5` for `cron` schedules, and `@opentelemetry/api` >= 1.7 for
-the `@jacksonserafim/fairqueue/otel` entry point. In cluster mode, pass an
+the `fairmq/otel` entry point. In cluster mode, pass an
 ioredis `Cluster` wherever a `Redis` appears below, the blocking one included ("Cluster" in
 [docs/production.md](docs/production.md)).
 
@@ -49,14 +49,14 @@ Each step ends in a state you can check.
      GroupedQueue,
      loadGroupedScripts,
      startGroupedWorker,
-   } from "@jacksonserafim/fairqueue";
+   } from "fairmq";
 
    const redis = defineGroupedCommands(new Redis(process.env.VALKEY_URL!));
    redis.on("error", (err) => log.warn({ err }, "valkey connection error"));
    await loadGroupedScripts(redis);
    const policy = /maxmemory_policy:(\S+)/.exec(await redis.info("memory"))?.[1];
    if (policy !== undefined && policy !== "noeviction") {
-     throw new Error(`Valkey maxmemory-policy is ${policy}; fairqueue needs noeviction`);
+     throw new Error(`Valkey maxmemory-policy is ${policy}; fairmq needs noeviction`);
    }
 
    const queue = new GroupedQueue(redis, {
@@ -136,7 +136,7 @@ Each step ends in a state you can check.
    `oldestAwaitingMs`, on the rate of `counters.dropped` and on `workers`
    at 0 (no live worker); `deadLetters` is how many dropped items wait in
    the dead letter set, and `queue.workers()` lists the live workers. With
-   OpenTelemetry, use `@jacksonserafim/fairqueue/otel` (install
+   OpenTelemetry, use `fairmq/otel` (install
    `@opentelemetry/api`): `instrumentQueue(queue, { meter })` in exactly one
    process per queue, and `combineHooks(workerMetrics(queue, { meter,
    concurrency }), yourHooks)` in every worker, calling its `dispose()`

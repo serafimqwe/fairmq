@@ -1,10 +1,10 @@
 # Where to host Valkey
 
-What fairqueue needs from the server, and how each managed service
+What FairMQ needs from the server, and how each managed service
 meets it. Checked against the providers' documentation in December 2026;
 the links are in each section, and providers can change.
 
-## What fairqueue needs
+## What FairMQ needs
 
 | Needs                                             | Why                                                                                          | Without it                                                     |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
@@ -53,7 +53,7 @@ durability, or MemoryDB.
 - **The default is `volatile-lru`.** Create a parameter group (the default
   one can't be edited) with `maxmemory-policy noeviction` and apply it to the
   cluster ([parameter groups](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/ParameterGroups.Engine.html)).
-  fairqueue uses keys with a TTL (`reaping`, `armed`, the aliases), which
+  FairMQ uses keys with a TTL (`reaping`, `armed`, the aliases), which
   `volatile-lru` would evict; and evicting any of the queue's keys
   corrupts it.
 - A replica in another AZ and automatic failover. Cluster mode disabled:
@@ -78,7 +78,7 @@ durability, or MemoryDB.
 AWS's best fit for an at-least-once queue. It is always cluster, with TLS:
 use ioredis's `Cluster` ([cluster](production.md#cluster)).
 
-- Every command fairqueue uses is allowed; the restricted ones are
+- Every command FairMQ uses is allowed; the restricted ones are
   administrative ([list](https://docs.aws.amazon.com/memorydb/latest/devguide/restrictedcommands.html)).
 - `noeviction` is the default ([parameters](https://docs.aws.amazon.com/memorydb/latest/devguide/parametergroups.redis.html)).
 - A write is only acknowledged after it is written to the Multi-AZ
@@ -178,6 +178,6 @@ check worth putting in the worker's boot:
 const info = await redis.info("memory");
 const policy = /maxmemory_policy:(\S+)/.exec(info)?.[1];
 if (policy !== undefined && policy !== "noeviction") {
-  throw new Error(`Valkey maxmemory-policy is ${policy}; fairqueue needs noeviction`);
+  throw new Error(`Valkey maxmemory-policy is ${policy}; fairmq needs noeviction`);
 }
 ```

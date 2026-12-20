@@ -13,13 +13,13 @@ const item: BenchItem = {
 };
 
 describe("groupmq driver", () => {
-  it("makes each fairqueue sub a GroupMQ group when ordered, and gets both back", () => {
+  it("makes each FairMQ sub a GroupMQ group when ordered, and gets both back", () => {
     const groupId = groupIdFor(item, true);
     expect(fromGroupId(groupId)).toEqual({ group: "g3", sub: "s1503" });
     expect(groupIdFor({ group: "g3", sub: "s1504" }, true)).not.toBe(groupId);
   });
 
-  it("makes each fairqueue group a GroupMQ group when unordered", () => {
+  it("makes each FairMQ group a GroupMQ group when unordered", () => {
     expect(groupIdFor(item, false)).toBe("g3");
     expect(groupIdFor({ group: "g3", sub: "s1504" }, false)).toBe("g3");
   });

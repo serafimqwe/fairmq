@@ -1,6 +1,6 @@
-# Contributing to fairqueue
+# Contributing to FairMQ
 
-Thanks for your interest in fairqueue! This guide covers how to set up the
+Thanks for your interest in FairMQ! This guide covers how to set up the
 repo, run the tests, and send a pull request. Everyone taking part is
 expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -10,8 +10,8 @@ You need Node 22+, pnpm (the version pinned in `package.json`, via
 `corepack enable`), and Docker for the tests.
 
 ```bash
-git clone https://github.com/serafimqwe/fairqueue.git
-cd fairqueue
+git clone https://github.com/serafimqwe/fairmq.git
+cd fairmq
 pnpm install
 pnpm typecheck
 pnpm test
@@ -120,7 +120,7 @@ docs in English too.
 
 ### Think before adding a dependency or an option
 
-fairqueue's only runtime dependency is `ioredis`, as a peer. A new runtime
+FairMQ's only runtime dependency is `ioredis`, as a peer. A new runtime
 dependency needs a strong reason. Before adding an option, check whether the
 problem can be solved with a better default or with the options that
 already exist.

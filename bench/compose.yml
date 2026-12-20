@@ -3,7 +3,7 @@
 #   BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml run --rm bench [--rounds 5 …]
 #   docker compose --env-file bench/servers/redis7.env -f bench/compose.yml …   (another server)
 # Docker on macOS runs in a VM: `cpuset` pins to the VM's vCPUs, so pinning there is best-effort.
-name: fairqueue-bench
+name: fairmq-bench
 
 services:
   # The server under test, from servers/<name>.env (`--env-file`); without one, Valkey 8. Every server
@@ -87,7 +87,7 @@ services:
     entrypoint:
       - sh
       - -c
-      - corepack enable && pnpm install --frozen-lockfile --filter fairqueue-bench... && pnpm --filter fairqueue-bench bench "$@"
+      - corepack enable && pnpm install --frozen-lockfile --filter fairmq-bench... && pnpm --filter fairmq-bench bench "$@"
       - bench
 
 volumes:

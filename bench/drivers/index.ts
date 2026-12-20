@@ -1,12 +1,12 @@
 /** Every driver by name, loaded on demand so a run only imports the libraries it measures. */
 import type { Driver } from "./types.js";
 
-export const DRIVER_NAMES = ["fairqueue", "bullmq", "groupmq"] as const;
+export const DRIVER_NAMES = ["fairmq", "bullmq", "groupmq"] as const;
 
 export async function loadDriver(name: string): Promise<Driver> {
   switch (name) {
-    case "fairqueue":
-      return (await import("./fairqueue/driver.js")).default;
+    case "fairmq":
+      return (await import("./fairmq/driver.js")).default;
     case "bullmq":
       return (await import("./bullmq/driver.js")).default;
     case "groupmq":

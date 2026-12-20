@@ -2,7 +2,7 @@
  * Compares one driver's medians against a baseline session; exits 1 on a regression or any
  * correctness failure, and warns when the two sessions' calibrations differ. Sessions on different
  * servers are refused. Arguments are session directories (or run files).
- *   pnpm --filter fairqueue-bench compare --current results/ci [--baseline baseline] [--driver fairqueue]
+ *   pnpm --filter fairmq-bench compare --current results/ci [--baseline baseline] [--driver fairmq]
  *     [--allow-cross-server]
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -37,7 +37,7 @@ const { values } = parseArgs({
   options: {
     current: { type: "string", multiple: true, default: [] },
     baseline: { type: "string", multiple: true, default: [] },
-    driver: { type: "string", default: "fairqueue" },
+    driver: { type: "string", default: "fairmq" },
     "allow-cross-server": { type: "boolean", default: false },
   },
 });
@@ -55,12 +55,19 @@ function runFiles(relative: string): Array<string> {
     .map((f) => path.join(target, f));
 }
 
+/** Runs recorded before the rename still count as the renamed driver's. */
+const FORMER_NAMES: Record<string, string> = { fairmq: "fairqueue" };
+
 /** Supported runs of `driver` by workload; files from another layout (env.json, old runs) are skipped. */
 function load(targets: Array<string>, driver: string): Map<string, Array<SupportedResult>> {
   const byWorkload = new Map<string, Array<SupportedResult>>();
   for (const file of targets.flatMap(runFiles)) {
     const r = JSON.parse(readFileSync(file, "utf8")) as RunResult;
-    if (r.schema !== RESULT_SCHEMA || r.driver !== driver || !r.supported) {
+    if (
+      r.schema !== RESULT_SCHEMA ||
+      (r.driver !== driver && r.driver !== FORMER_NAMES[driver]) ||
+      !r.supported
+    ) {
       continue;
     }
     byWorkload.set(r.workload, [...(byWorkload.get(r.workload) ?? []), r]);
