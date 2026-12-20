@@ -1,11 +1,11 @@
-# fairqueue benchmark
+# FairMQ benchmark
 
 Every queue library behind one driver interface, every scenario in one workload file, every run
 saved with the configuration that produced it. The method, its fairness rules and its metrics are
 in [METHODOLOGY.md](METHODOLOGY.md); this page says how to run it and how the code is laid out.
 
-`bench/` is its own pnpm workspace package (`fairqueue-bench`), so the libraries it compares
-against never enter fairqueue's `package.json`. It runs fairqueue's source through the
+`bench/` is its own pnpm workspace package (`fairmq-bench`), so the libraries it compares
+against never enter FairMQ's `package.json`. It runs FairMQ's source through the
 `workspace:*` link (the root `tsconfig.json` maps the package name to `src/`).
 
 ## Run it
@@ -95,7 +95,7 @@ a warning when the servers' settings differ. Any other option goes to `run.ts`:
 # On the host: starts each server with compose, runs the session, stops it.
 pnpm bench:servers --servers valkey8,redis7,redis8 --rounds 1 --scale 0.05 --skip-calibration
 # With every role pinned: `docker compose run --rm bench` per server (--out must be inside the repo).
-BENCH_MACHINE=homelab-vm pnpm bench:servers --compose --drivers fairqueue,bullmq,groupmq
+BENCH_MACHINE=homelab-vm pnpm bench:servers --compose --drivers fairmq,bullmq,groupmq
 # Only the side-by-side summary, from sessions already in a directory.
 pnpm bench:servers --combine bench/results/2026-12-18-abc1234-servers
 ```
@@ -154,7 +154,7 @@ first step whose median items/s is less than 5% above the best median so far.
 
 ```bash
 BENCH_MACHINE=homelab-vm BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml \
-  run --rm bench --drivers fairqueue --workloads drain-unordered \
+  run --rm bench --drivers fairmq --workloads drain-unordered \
   --sweep-workers 1,2,4,6,8,12,16,24 --rounds 5
 ```
 
@@ -200,7 +200,7 @@ A session writes `results/<date>-<sha>/`:
 A workload a driver lacks a feature for is written as `{ "supported": false, "missing": [...],
 "docs": {...} }`, never measured through a workaround.
 
-CI (`.github/workflows/bench.yml`) runs a fairqueue-only session per server into
+CI (`.github/workflows/bench.yml`) runs a FairMQ-only session per server into
 `results/ci/<server>/`, and `compare.ts` fails it when a median regresses past its tolerance
 against the same server's previous run on `main`, or on any order violation, missed rate or
 unfinished drain. A push and the nightly schedule run every server; a manual run takes the list in

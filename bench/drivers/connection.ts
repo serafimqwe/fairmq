@@ -1,6 +1,6 @@
 /**
  * The one ioredis setup every driver uses (fairness rule 2: same client side for every library).
- * Producers fail fast while Valkey is down and workers wait for it, as fairqueue's AGENTS.md and
+ * Producers fail fast while Valkey is down and workers wait for it, as FairMQ's AGENTS.md and
  * BullMQ's production guide (https://docs.bullmq.io/guide/going-to-production) both recommend.
  */
 import { Redis } from "ioredis";

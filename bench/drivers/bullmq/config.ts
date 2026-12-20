@@ -8,10 +8,10 @@ import type { DefaultJobOptions } from "bullmq";
 export const JOB_NAME = "item";
 
 export const BULLMQ_JOB_OPTIONS = {
-  // fairqueue deletes an item when it is done, so neither library keeps finished items around.
+  // FairMQ deletes an item when it is done, so neither library keeps finished items around.
   removeOnComplete: true,
   removeOnFail: true,
-  // The same retry budget as the fairqueue driver; the handler never throws, so it never runs.
+  // The same retry budget as the FairMQ driver; the handler never throws, so it never runs.
   attempts: 3,
   backoff: { type: "fixed", delay: 50 },
 } as const satisfies DefaultJobOptions;

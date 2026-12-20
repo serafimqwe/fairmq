@@ -7,7 +7,7 @@ import type { GroupedSettledOutcome, GroupedWorkerHooks } from "./worker.js";
 export interface TraceHooksOptions {
   tracer: Tracer;
   /**
-   * A bounded label for an item's group, recorded as `fairqueue.group`; `undefined` leaves it out.
+   * A bounded label for an item's group, recorded as `fairmq.group`; `undefined` leaves it out.
    * The same function as `workerMetrics`: the raw group is often a phone number or a tenant.
    */
   groupLabel?: (group: string) => string | undefined;
@@ -63,19 +63,19 @@ export function traceHooks(queue: GroupedQueue, opts: TraceHooksOptions): TraceH
 
   function attributes(item: GroupedItem): Attributes {
     const base: Attributes = {
-      "messaging.system": "fairqueue",
+      "messaging.system": "fairmq",
       "messaging.operation.type": "process",
       "messaging.operation.name": "process",
       "messaging.destination.name": queueName,
-      "fairqueue.queue": queueName,
-      "fairqueue.attempt": item.attempts + 1,
+      "fairmq.queue": queueName,
+      "fairmq.attempt": item.attempts + 1,
     };
     if (opts.recordMessageId === true) {
       base["messaging.message.id"] = item.id;
     }
     const label = groupLabel?.(item.group);
     if (label !== undefined) {
-      base["fairqueue.group"] = label;
+      base["fairmq.group"] = label;
     }
     return base;
   }
@@ -99,7 +99,7 @@ export function traceHooks(queue: GroupedQueue, opts: TraceHooksOptions): TraceH
         return;
       }
       spans.delete(item);
-      span.setAttribute("fairqueue.outcome", outcome);
+      span.setAttribute("fairmq.outcome", outcome);
       if (FAILED.has(outcome)) {
         if (error instanceof Error) {
           span.recordException(error);
@@ -152,11 +152,11 @@ export function traceProducer(queue: GroupedQueue, opts: TraceProducerOptions): 
     const span = tracer.startSpan(`send ${queueName}`, {
       kind: SpanKind.PRODUCER,
       attributes: {
-        "messaging.system": "fairqueue",
+        "messaging.system": "fairmq",
         "messaging.operation.type": "send",
         "messaging.operation.name": "send",
         "messaging.destination.name": queueName,
-        "fairqueue.queue": queueName,
+        "fairmq.queue": queueName,
         ...attributes,
       },
     });
@@ -184,12 +184,12 @@ export function traceProducer(queue: GroupedQueue, opts: TraceProducerOptions): 
       }
       const label = groupLabel?.(input.group);
       if (label !== undefined) {
-        attributes["fairqueue.group"] = label;
+        attributes["fairmq.group"] = label;
       }
       return send(
         attributes,
         (ctx) => queue.add(withTrace(input, ctx)),
-        (span, added) => span.setAttribute("fairqueue.duplicate", !added),
+        (span, added) => span.setAttribute("fairmq.duplicate", !added),
       );
     },
     addMany: async (inputs) => {
@@ -201,13 +201,13 @@ export function traceProducer(queue: GroupedQueue, opts: TraceProducerOptions): 
       const labels = new Set(inputs.map((input) => groupLabel?.(input.group)));
       const [label] = labels;
       if (labels.size === 1 && label !== undefined) {
-        attributes["fairqueue.group"] = label;
+        attributes["fairmq.group"] = label;
       }
       return send(
         attributes,
         (ctx) => queue.addMany(inputs.map((input) => withTrace(input, ctx))),
         (span, added) =>
-          span.setAttribute("fairqueue.duplicate_count", added.filter((flag) => !flag).length),
+          span.setAttribute("fairmq.duplicate_count", added.filter((flag) => !flag).length),
       );
     },
   };

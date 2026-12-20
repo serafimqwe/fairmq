@@ -129,6 +129,7 @@ export interface GroupedWorkerOptions extends GroupedWorkerHooks {
   drainTimeoutMs?: number;
 }
 
+// Keeps the old name so a defer thrown by a copy published as @jacksonserafim/fairqueue still counts.
 const DEFER_BRAND = Symbol.for("fairqueue.GroupedDefer");
 
 /**
@@ -145,7 +146,7 @@ export class GroupedDefer extends Error {
     super(`deferred ${delayMs}ms`);
   }
 
-  /** Whether `value` is a `GroupedDefer`, from this copy of fairqueue or another. */
+  /** Whether `value` is a `GroupedDefer`, from this copy of FairMQ or another. */
   static is(value: unknown): value is GroupedDefer {
     return typeof value === "object" && value !== null && DEFER_BRAND in value;
   }

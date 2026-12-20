@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync } from "node:fs";
 import { defineConfig } from "vitepress";
 import type { DefaultTheme, MarkdownRenderer } from "vitepress";
 
-const REPO = "https://github.com/serafimqwe/fairqueue";
+const REPO = "https://github.com/serafimqwe/fairmq";
+const BRAND_DIR = new URL("../../assets/brand", import.meta.url).pathname;
 
 /** The root Markdown files that are also site pages, by the page they become. */
 const PAGES: Record<string, string> = {
@@ -64,15 +65,24 @@ function apiSidebar(): Array<DefaultTheme.SidebarItem> {
 }
 
 export default defineConfig({
-  title: "fairqueue",
+  title: "FairMQ",
   description:
     "Grouped job queue on Valkey/Redis: fair rotation between groups, ordering per subgroup, and a per-group rate limit at admission.",
-  base: "/fairqueue/",
+  base: "/fairmq/",
   cleanUrls: true,
   lastUpdated: true,
   srcExclude: ["README.md"],
+  head: [["link", { rel: "icon", type: "image/svg+xml", href: "/fairmq/assets/brand/icon.svg" }]],
+  // The README's banner uses its repo path; the logo, hero and favicon need the files at /assets/brand.
+  vite: { resolve: { alias: [{ find: /^assets\/brand\//, replacement: `${BRAND_DIR}/` }] } },
+  buildEnd: ({ outDir }) => cpSync(BRAND_DIR, `${outDir}/assets/brand`, { recursive: true }),
   markdown: { config: repoLinks },
   themeConfig: {
+    logo: {
+      light: "/assets/brand/mark-light.svg",
+      dark: "/assets/brand/mark-dark.svg",
+      alt: "FairMQ",
+    },
     nav: [
       { text: "Guide", link: "/overview" },
       { text: "API", link: "/api/" },
@@ -111,7 +121,7 @@ export default defineConfig({
           "contributing.md": "CONTRIBUTING.md",
         };
         const path = root[filePath] ?? `docs/${filePath}`;
-        return `https://github.com/serafimqwe/fairqueue/edit/main/${path}`;
+        return `https://github.com/serafimqwe/fairmq/edit/main/${path}`;
       },
     },
     search: { provider: "local" },

@@ -1,4 +1,14 @@
-# fairqueue
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.svg">
+    <img alt="FairMQ: fair, grouped job queues for Valkey and Redis" src="assets/brand/banner-light.svg" width="800">
+  </picture>
+</p>
+
+# FairMQ
+
+> **Renamed from `@jacksonserafim/fairqueue`.** To migrate, change the import
+> to `fairmq`; nothing else changes, and the data in Valkey stays as it is.
 
 Grouped queue on Valkey/Redis. The producer says who each item belongs to
 (`group` and `sub`), and `claim` decides whose turn it is:
@@ -30,12 +40,12 @@ and [`@opentelemetry/api`](https://www.npmjs.com/package/@opentelemetry/api)
 ## Usage
 
 ```bash
-pnpm add @jacksonserafim/fairqueue@beta ioredis
+pnpm add fairmq@beta ioredis
 ```
 
 Node 22+, Redis 6.2+ or Valkey, standalone or in cluster mode. Optional peers:
 `cron-parser@5`, only for `cron` schedules, and `@opentelemetry/api` >= 1.7,
-only for `@jacksonserafim/fairqueue/otel`. Before production:
+only for `fairmq/otel`. Before production:
 [Going to production](docs/production.md) and
 [Where to host Valkey](docs/hosting.md). An agent wiring the queue
 into a project starts with [AGENTS.md](AGENTS.md).
@@ -47,7 +57,7 @@ import {
   GroupedQueue,
   loadGroupedScripts,
   startGroupedWorker,
-} from "@jacksonserafim/fairqueue";
+} from "fairmq";
 
 const redis = defineGroupedCommands(new Redis(url));
 await loadGroupedScripts(redis); // optional: a rejected script fails here
@@ -129,7 +139,7 @@ An item that finishes gives back its slot and takes the next one in the same rou
 
 ## What the queue covers
 
-The usual problems of a job queue, one by one: what fairqueue
+The usual problems of a job queue, one by one: what FairMQ
 solves, how, and what is left to the user.
 
 ### Concurrency and locks: two workers taking the same job
@@ -164,7 +174,7 @@ attempt.
 When the service goes down, `queue.pause(group, untilMs)` stops the whole group
 at once instead of letting each item spend its attempts on its own; see
 [Pausing a group or the queue](#pausing-a-group-or-the-queue). The breaker
-itself (when to open, when to probe) is yours: fairqueue gives the brake.
+itself (when to open, when to probe) is yours: FairMQ gives the brake.
 
 ### Dead letter queue (DLQ)
 
@@ -321,8 +331,8 @@ Hooks are synchronous and run on the item's path, so keep them cheap; one that
 throws is logged and doesn't change the item's outcome. `combineHooks(mine,
 adapter)` runs several sets.
 
-**OpenTelemetry:** `@jacksonserafim/fairqueue/otel` exports all of the above
-as `fairqueue.*` instruments, with `@opentelemetry/api` as an optional peer
+**OpenTelemetry:** `fairmq/otel` exports all of the above
+as `fairmq.*` instruments, with `@opentelemetry/api` as an optional peer
 dependency. `instrumentQueue(queue, { meter })` runs in one process per queue
 (the queue-wide numbers, pauses and dead letters, and the groups waiting
 longest, by rank; their names are opt-in through `groupLabel`, at one series
@@ -610,7 +620,7 @@ authoritative number comes from the reference runner:
 
 ```bash
 BENCH_MACHINE=homelab-vm BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml \
-  run --rm bench --drivers fairqueue --workloads drain-unordered \
+  run --rm bench --drivers fairmq --workloads drain-unordered \
   --sweep-workers 1,2,4,6,8,12,16,24 --rounds 5
 ```
 
@@ -620,8 +630,8 @@ in the same one: [Sharding a queue across names](docs/production.md#sharding-a-q
 ### Per-minute history, on and off
 
 `drain-unordered` (100k items, 1,000 groups, 4 processes × 64) with the `history` option off and
-on, `pnpm bench --drivers fairqueue --workloads drain-unordered --rounds 3`, six sessions
-alternating off and on (`BENCH_FAIRQUEUE_HISTORY=1` turns it on in the bench's driver). Median
+on, `pnpm bench --drivers fairmq --workloads drain-unordered --rounds 3`, six sessions
+alternating off and on (`BENCH_FAIRMQ_HISTORY=1` turns it on in the bench's driver). Median
 (min–max) of the 9 rounds each; laptop (M5 Pro, Valkey 8.1 in Docker, other containers running):
 
 | `history` | items/s             | Valkey CPU / 1k items | Valkey commands / item |

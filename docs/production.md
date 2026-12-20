@@ -1,6 +1,6 @@
 # Going to production
 
-What to check before putting a fairqueue queue in front of customers. Each
+What to check before putting a FairMQ queue in front of customers. Each
 item says what to do and what happens if you don't. Where to host Valkey
 is in [hosting.md](hosting.md).
 
@@ -303,7 +303,7 @@ turn the set off with `deadLetter: false`.
 ## 5. Observing
 
 `queue.stats()` is O(1): call it every 10–30 s and export it. The
-OpenTelemetry adapter (`@jacksonserafim/fairqueue/otel`) does it for you; the
+OpenTelemetry adapter (`fairmq/otel`) does it for you; the
 [metrics reference](metrics.md) lists its instruments and has these alerts
 in PromQL. Alerts worth having:
 
@@ -429,7 +429,7 @@ const repliesFor = (group: string) => shards[shardOf(group, shards.length)];
 await repliesFor(phoneId).add({ id: message.id, group: phoneId, sub: conversationId, payload });
 ```
 
-fairqueue doesn't ship this helper: the hash, N and where each shard lives
+FairMQ doesn't ship this helper: the hash, N and where each shard lives
 are your deployment's choices.
 
 ### Workers

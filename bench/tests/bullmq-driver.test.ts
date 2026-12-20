@@ -62,7 +62,7 @@ async function roundTrip(
   return handled;
 }
 
-// fairqueue's driver resolves the package to `dist/` under vitest; its own suite covers the library.
+// FairMQ's driver resolves the package to `dist/` under vitest; its own suite covers the library.
 describe("bullmq driver", () => {
   const name = "bullmq";
 

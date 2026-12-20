@@ -17,10 +17,10 @@ export interface OtelLogger {
 
 export interface InstrumentQueueOptions {
   meter: Meter;
-  /** How many of the groups waiting longest get a `fairqueue.group.turn_wait` series (default 10, 0 = none). */
+  /** How many of the groups waiting longest get a `fairmq.group.turn_wait` series (default 10, 0 = none). */
   groupsWaiting?: number;
   /**
-   * Names a group of `fairqueue.group.turn_wait` as `group_label` instead of by its `rank`;
+   * Names a group of `fairmq.group.turn_wait` as `group_label` instead of by its `rank`;
    * `undefined` keeps the rank. `(group) => group` exports real names: one series per group that
    * ever enters the top N. The same function fits `workerMetrics`.
    */
@@ -40,7 +40,7 @@ export interface WorkerMetricsOptions {
    * `group_label`; `undefined` leaves the label out. Never return the raw group of an open set.
    */
   groupLabel?: (group: string) => string | undefined;
-  /** The worker's `concurrency`; without it `fairqueue.worker.slots` reports only `busy`. */
+  /** The worker's `concurrency`; without it `fairmq.worker.slots` reports only `busy`. */
   concurrency?: number;
 }
 
@@ -76,42 +76,42 @@ export function instrumentQueue(
   const { groupLabel } = opts;
   const queueName = queue.options.name;
 
-  const items = meter.createObservableGauge("fairqueue.queue.items", {
+  const items = meter.createObservableGauge("fairmq.queue.items", {
     description: "Items in the queue, by state: awaiting (ready), deferred, inflight.",
     unit: "{item}",
   });
-  const groups = meter.createObservableGauge("fairqueue.queue.groups", {
+  const groups = meter.createObservableGauge("fairmq.queue.groups", {
     description: "Groups with work in the queue.",
     unit: "{group}",
   });
-  const oldestWait = meter.createObservableGauge("fairqueue.queue.oldest_wait", {
+  const oldestWait = meter.createObservableGauge("fairmq.queue.oldest_wait", {
     description: "How long the oldest ready item has waited: the queue's lag.",
     unit: "s",
   });
-  const pausedGroups = meter.createObservableGauge("fairqueue.queue.groups.paused", {
+  const pausedGroups = meter.createObservableGauge("fairmq.queue.groups.paused", {
     description: "Groups paused by pause(), with or without work.",
     unit: "{group}",
   });
-  const pausedAll = meter.createObservableGauge("fairqueue.queue.paused", {
+  const pausedAll = meter.createObservableGauge("fairmq.queue.paused", {
     description: "1 while pauseAll() is in effect, else 0.",
   });
-  const deadLetters = meter.createObservableGauge("fairqueue.queue.dead_letters", {
+  const deadLetters = meter.createObservableGauge("fairmq.queue.dead_letters", {
     description: "Dropped items kept in the dead letter set now.",
     unit: "{item}",
   });
-  const workers = meter.createObservableGauge("fairqueue.queue.workers", {
+  const workers = meter.createObservableGauge("fairmq.queue.workers", {
     description: "Workers with a heartbeat within their staleness window.",
     unit: "{worker}",
   });
-  const schedules = meter.createObservableGauge("fairqueue.queue.schedules", {
+  const schedules = meter.createObservableGauge("fairmq.queue.schedules", {
     description: "Schedules set with schedule().",
     unit: "{schedule}",
   });
-  const settled = meter.createObservableCounter("fairqueue.queue.items.settled", {
+  const settled = meter.createObservableCounter("fairmq.queue.items.settled", {
     description: "Items settled since the queue was created, by outcome.",
     unit: "{item}",
   });
-  const turnWait = meter.createObservableGauge("fairqueue.group.turn_wait", {
+  const turnWait = meter.createObservableGauge("fairmq.group.turn_wait", {
     description:
       "The groups waiting longest for their turn, by rank: for a worker (ready), a token (rate-limited) or a pause's end (paused).",
     unit: "s",
@@ -220,7 +220,7 @@ function registerSlots(meter: Meter, source: SlotSource): () => void {
   }
   const sources = new Set([source]);
   slotSources.set(meter, sources);
-  const slots: ObservableGauge = meter.createObservableGauge("fairqueue.worker.slots", {
+  const slots: ObservableGauge = meter.createObservableGauge("fairmq.worker.slots", {
     description: "This process's worker slots for a queue: busy running a handler, or free.",
     unit: "{slot}",
   });
@@ -258,7 +258,7 @@ function registerSlots(meter: Meter, source: SlotSource): () => void {
 
 /** `workerMetrics`' hooks, and `dispose` to stop reporting the worker's slots. */
 export interface WorkerMetrics extends Required<GroupedWorkerHooks> {
-  /** Call after `worker.stop()`: the worker's slots leave `fairqueue.worker.slots` and later events are ignored. */
+  /** Call after `worker.stop()`: the worker's slots leave `fairmq.worker.slots` and later events are ignored. */
   dispose(): void;
 }
 
@@ -269,12 +269,12 @@ export interface WorkerMetrics extends Required<GroupedWorkerHooks> {
 export function workerMetrics(queue: GroupedQueue, opts: WorkerMetricsOptions): WorkerMetrics {
   const { meter, groupLabel } = opts;
   const queueName = queue.options.name;
-  const wait = meter.createHistogram("fairqueue.item.wait", {
+  const wait = meter.createHistogram("fairmq.item.wait", {
     description: "How long an item waited ready before a worker claimed it, on Valkey's clock.",
     unit: "s",
     advice: { explicitBucketBoundaries: SECONDS_BUCKETS },
   });
-  const duration = meter.createHistogram("fairqueue.item.duration", {
+  const duration = meter.createHistogram("fairmq.item.duration", {
     description: "How long the handler ran, by outcome.",
     unit: "s",
     advice: { explicitBucketBoundaries: SECONDS_BUCKETS },

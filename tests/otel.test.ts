@@ -57,7 +57,7 @@ function metrics(): { meter: Meter; collect: () => Promise<Map<string, MetricDat
   const provider = new MeterProvider({ readers: [reader] });
   cleanups.push(() => provider.shutdown());
   return {
-    meter: provider.getMeter("fairqueue-test"),
+    meter: provider.getMeter("fairmq-test"),
     collect: async () => {
       const { resourceMetrics, errors } = await reader.collect();
       expect(errors).toEqual([]);
@@ -110,39 +110,39 @@ describe("instrumentQueue", () => {
     const all = await collect();
     const stats = await q.stats();
     expect(stats).toMatchObject({ awaiting: 1, deferred: 1, inflight: 1 });
-    expect(all.get("fairqueue.queue.items")?.descriptor).toMatchObject({ unit: "{item}" });
-    expect(all.get("fairqueue.queue.items")?.dataPointType).toBe(DataPointType.GAUGE);
-    expect(points(all, "fairqueue.queue.items")).toEqual([
+    expect(all.get("fairmq.queue.items")?.descriptor).toMatchObject({ unit: "{item}" });
+    expect(all.get("fairmq.queue.items")?.dataPointType).toBe(DataPointType.GAUGE);
+    expect(points(all, "fairmq.queue.items")).toEqual([
       { value: 1, attributes: { queue: "q", state: "awaiting" } },
       { value: 1, attributes: { queue: "q", state: "deferred" } },
       { value: 1, attributes: { queue: "q", state: "inflight" } },
     ]);
-    expect(all.get("fairqueue.queue.groups")?.descriptor.unit).toBe("{group}");
-    expect(points(all, "fairqueue.queue.groups")).toEqual([
+    expect(all.get("fairmq.queue.groups")?.descriptor.unit).toBe("{group}");
+    expect(points(all, "fairmq.queue.groups")).toEqual([
       { value: stats.groups, attributes: { queue: "q" } },
     ]);
-    expect(all.get("fairqueue.queue.oldest_wait")?.descriptor.unit).toBe("s");
-    const [oldest] = points(all, "fairqueue.queue.oldest_wait");
+    expect(all.get("fairmq.queue.oldest_wait")?.descriptor.unit).toBe("s");
+    const [oldest] = points(all, "fairmq.queue.oldest_wait");
     expect(oldest?.attributes).toEqual({ queue: "q" });
     expect(oldest?.value).toBeGreaterThanOrEqual(0);
     expect(oldest?.value).toBeLessThan(5);
 
     for (const [name, unit] of [
-      ["fairqueue.queue.groups.paused", "{group}"],
-      ["fairqueue.queue.paused", ""],
-      ["fairqueue.queue.dead_letters", "{item}"],
-      ["fairqueue.queue.workers", "{worker}"],
-      ["fairqueue.queue.schedules", "{schedule}"],
+      ["fairmq.queue.groups.paused", "{group}"],
+      ["fairmq.queue.paused", ""],
+      ["fairmq.queue.dead_letters", "{item}"],
+      ["fairmq.queue.workers", "{worker}"],
+      ["fairmq.queue.schedules", "{schedule}"],
     ]) {
       expect(all.get(name)?.descriptor.unit).toBe(unit);
       expect(points(all, name)).toEqual([{ value: 0, attributes: { queue: "q" } }]);
     }
 
-    const settled = all.get("fairqueue.queue.items.settled");
+    const settled = all.get("fairmq.queue.items.settled");
     expect(settled?.descriptor.unit).toBe("{item}");
     expect(settled?.dataPointType).toBe(DataPointType.SUM);
     expect(settled?.dataPointType === DataPointType.SUM && settled.isMonotonic).toBe(true);
-    expect(points(all, "fairqueue.queue.items.settled")).toEqual(
+    expect(points(all, "fairmq.queue.items.settled")).toEqual(
       ["done", "dropped", "retried", "deferred", "reaped", "stale"].map((outcome) => ({
         value: outcome === "done" ? 1 : 0,
         attributes: { queue: "q", outcome },
@@ -157,11 +157,11 @@ describe("instrumentQueue", () => {
     await q.extend([], { ...beat, workerId: "w2" });
     const { meter, collect } = metrics();
     instrumentQueue(q, { meter });
-    expect(points(await collect(), "fairqueue.queue.workers")).toEqual([
+    expect(points(await collect(), "fairmq.queue.workers")).toEqual([
       { value: 2, attributes: { queue: "q" } },
     ]);
     await q.removeWorker("w1");
-    expect(points(await collect(), "fairqueue.queue.workers")).toEqual([
+    expect(points(await collect(), "fairmq.queue.workers")).toEqual([
       { value: 1, attributes: { queue: "q" } },
     ]);
   });
@@ -173,11 +173,11 @@ describe("instrumentQueue", () => {
     await q.schedule("b", { every: { ms: 600_000 }, item });
     const { meter, collect } = metrics();
     instrumentQueue(q, { meter });
-    expect(points(await collect(), "fairqueue.queue.schedules")).toEqual([
+    expect(points(await collect(), "fairmq.queue.schedules")).toEqual([
       { value: 2, attributes: { queue: "q" } },
     ]);
     await q.unschedule("a");
-    expect(points(await collect(), "fairqueue.queue.schedules")).toEqual([
+    expect(points(await collect(), "fairmq.queue.schedules")).toEqual([
       { value: 1, attributes: { queue: "q" } },
     ]);
   });
@@ -194,13 +194,11 @@ describe("instrumentQueue", () => {
     const { meter, collect } = metrics();
     instrumentQueue(q, { meter });
     const all = await collect();
-    expect(points(all, "fairqueue.queue.groups.paused")).toEqual([
+    expect(points(all, "fairmq.queue.groups.paused")).toEqual([
       { value: 1, attributes: { queue: "q" } },
     ]);
-    expect(points(all, "fairqueue.queue.paused")).toEqual([
-      { value: 1, attributes: { queue: "q" } },
-    ]);
-    expect(points(all, "fairqueue.queue.dead_letters")).toEqual([
+    expect(points(all, "fairmq.queue.paused")).toEqual([{ value: 1, attributes: { queue: "q" } }]);
+    expect(points(all, "fairmq.queue.dead_letters")).toEqual([
       { value: 1, attributes: { queue: "q" } },
     ]);
   });
@@ -220,8 +218,8 @@ describe("instrumentQueue", () => {
     const { meter, collect } = metrics();
     instrumentQueue(q, { meter });
     const all = await collect();
-    expect(all.get("fairqueue.group.turn_wait")?.descriptor.unit).toBe("s");
-    const turns = points(all, "fairqueue.group.turn_wait");
+    expect(all.get("fairmq.group.turn_wait")?.descriptor.unit).toBe("s");
+    const turns = points(all, "fairmq.group.turn_wait");
     const ready = waiting.filter((w) => w.state === "ready");
     const limited = waiting.filter((w) => w.state === "rate-limited");
     expect(turns.map((p) => p.attributes)).toEqual(
@@ -238,7 +236,7 @@ describe("instrumentQueue", () => {
 
     const top1 = metrics();
     instrumentQueue(q, { meter: top1.meter, groupsWaiting: 1 });
-    expect(points(await top1.collect(), "fairqueue.group.turn_wait")).toHaveLength(1);
+    expect(points(await top1.collect(), "fairmq.group.turn_wait")).toHaveLength(1);
   });
 
   it("reads stats() and groupsWaiting() once per collection, not once per instrument", async () => {
@@ -261,8 +259,8 @@ describe("instrumentQueue", () => {
     instrumentQueue(q, { meter, groupsWaiting: 0 });
     const all = await collect();
     expect(groupsWaiting).not.toHaveBeenCalled();
-    expect(points(all, "fairqueue.group.turn_wait")).toEqual([]);
-    expect(points(all, "fairqueue.queue.items")).toHaveLength(3);
+    expect(points(all, "fairmq.group.turn_wait")).toEqual([]);
+    expect(points(all, "fairmq.queue.items")).toHaveLength(3);
   });
 
   it("logs a failed read and still exports what the other read returned", async () => {
@@ -274,8 +272,8 @@ describe("instrumentQueue", () => {
     instrumentQueue(q, { meter: statsDown.meter, log: { warn } });
     vi.spyOn(q, "stats").mockRejectedValueOnce(new Error("stats down"));
     let all = await statsDown.collect();
-    expect(points(all, "fairqueue.queue.items")).toEqual([]);
-    expect(points(all, "fairqueue.group.turn_wait")).toHaveLength(1);
+    expect(points(all, "fairmq.queue.items")).toEqual([]);
+    expect(points(all, "fairmq.group.turn_wait")).toHaveLength(1);
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       { err: expect.objectContaining({ message: "stats down" }) },
       "fairqueue metrics: stats() failed",
@@ -286,8 +284,8 @@ describe("instrumentQueue", () => {
     instrumentQueue(q, { meter: waitingDown.meter, log: { warn } });
     vi.spyOn(q, "groupsWaiting").mockRejectedValueOnce(new Error("zset down"));
     all = await waitingDown.collect();
-    expect(points(all, "fairqueue.queue.items")).toHaveLength(3);
-    expect(points(all, "fairqueue.group.turn_wait")).toEqual([]);
+    expect(points(all, "fairmq.queue.items")).toHaveLength(3);
+    expect(points(all, "fairmq.group.turn_wait")).toEqual([]);
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       { err: expect.objectContaining({ message: "zset down" }) },
       "fairqueue metrics: groupsWaiting() failed",
@@ -307,7 +305,7 @@ describe("instrumentQueue", () => {
       groupLabel: (group) => (group.startsWith("vip") ? "vip" : undefined),
     });
     const all = await collect();
-    const turns = points(all, "fairqueue.group.turn_wait");
+    const turns = points(all, "fairmq.group.turn_wait");
     expect(turns.map((p) => p.attributes)).toEqual([
       { queue: "q", state: "ready", group_label: "vip" },
       { queue: "q", state: "ready", rank: 3 },
@@ -319,7 +317,7 @@ describe("instrumentQueue", () => {
     const names = metrics();
     instrumentQueue(q, { meter: names.meter, groupLabel: (group) => group });
     expect(
-      points(await names.collect(), "fairqueue.group.turn_wait").map((p) => p.attributes),
+      points(await names.collect(), "fairmq.group.turn_wait").map((p) => p.attributes),
     ).toEqual(
       ["vip-a", "vip-b", "c"].map((group) => ({ queue: "q", state: "ready", group_label: group })),
     );
@@ -346,20 +344,20 @@ describe("instrumentQueue", () => {
     const { meter, collect } = metrics();
     instrumentQueue(q, { meter });
     const all = await collect();
-    expect(points(all, "fairqueue.group.turn_wait").map((p) => p.attributes)).toEqual(
+    expect(points(all, "fairmq.group.turn_wait").map((p) => p.attributes)).toEqual(
       expect.arrayContaining([
         { queue: "q", state: "ready", rank: 1 },
         { queue: "q", state: "paused", rank: 1 },
         { queue: "q", state: "paused", rank: 2 },
       ]),
     );
-    expect(points(all, "fairqueue.group.turn_wait")).toHaveLength(3);
-    const first = valueAt(all, "fairqueue.group.turn_wait", {
+    expect(points(all, "fairmq.group.turn_wait")).toHaveLength(3);
+    const first = valueAt(all, "fairmq.group.turn_wait", {
       queue: "q",
       state: "paused",
       rank: 1,
     });
-    const second = valueAt(all, "fairqueue.group.turn_wait", {
+    const second = valueAt(all, "fairmq.group.turn_wait", {
       queue: "q",
       state: "paused",
       rank: 2,
@@ -378,18 +376,16 @@ describe("instrumentQueue", () => {
     const { meter, collect } = metrics();
     instrumentQueue(q, { meter, groupsWaiting: 2 });
     let all = await collect();
-    expect(points(all, "fairqueue.group.turn_wait").map((p) => p.attributes)).toEqual([
+    expect(points(all, "fairmq.group.turn_wait").map((p) => p.attributes)).toEqual([
       { queue: "q", state: "ready", rank: 1 },
       { queue: "q", state: "ready", rank: 2 },
     ]);
 
     await q.claim(1);
     all = await collect();
-    expect(valueAt(all, "fairqueue.group.turn_wait", { queue: "q", state: "ready", rank: 2 })).toBe(
-      0,
-    );
+    expect(valueAt(all, "fairmq.group.turn_wait", { queue: "q", state: "ready", rank: 2 })).toBe(0);
     expect(
-      valueAt(all, "fairqueue.group.turn_wait", { queue: "q", state: "ready", rank: 1 }),
+      valueAt(all, "fairmq.group.turn_wait", { queue: "q", state: "ready", rank: 1 }),
     ).toBeGreaterThanOrEqual(0);
   });
 
@@ -423,7 +419,7 @@ describe("instrumentQueue", () => {
     instrumentation.stop();
     const all = await collect();
     expect(stats).not.toHaveBeenCalled();
-    expect(points(all, "fairqueue.queue.items")).toEqual([]);
+    expect(points(all, "fairmq.queue.items")).toEqual([]);
   });
 });
 
@@ -478,7 +474,7 @@ describe("workerMetrics", () => {
     await vi.waitFor(() => expect(settled).toHaveLength(3), { timeout: 3000, interval: 10 });
 
     const all = await collect();
-    const wait = all.get("fairqueue.item.wait");
+    const wait = all.get("fairmq.item.wait");
     expect(wait?.descriptor.unit).toBe("s");
     expect(wait?.dataPointType).toBe(DataPointType.HISTOGRAM);
     const waitCounts = (wait?.dataPoints ?? []).map((p) => ({
@@ -493,7 +489,7 @@ describe("workerMetrics", () => {
     );
     expect(waitCounts).toHaveLength(2);
 
-    const duration = all.get("fairqueue.item.duration");
+    const duration = all.get("fairmq.item.duration");
     expect(duration?.descriptor.unit).toBe("s");
     const runs = (duration?.dataPoints ?? []).map((p) => {
       const value = p.value as { count: number; min?: number };
@@ -512,7 +508,7 @@ describe("workerMetrics", () => {
       expect(run.min).toBeGreaterThanOrEqual(0.015);
       expect(run.min).toBeLessThan(1);
     }
-    expect(points(all, "fairqueue.worker.slots")).toEqual([
+    expect(points(all, "fairmq.worker.slots")).toEqual([
       { value: 0, attributes: { queue: "w", state: "busy" } },
       { value: 2, attributes: { queue: "w", state: "free" } },
     ]);
@@ -530,8 +526,8 @@ describe("workerMetrics", () => {
     other.onStart?.(started);
 
     let all = await collect();
-    expect(all.get("fairqueue.worker.slots")?.descriptor.unit).toBe("{slot}");
-    expect(points(all, "fairqueue.worker.slots")).toEqual([
+    expect(all.get("fairmq.worker.slots")?.descriptor.unit).toBe("{slot}");
+    expect(points(all, "fairmq.worker.slots")).toEqual([
       { value: 3, attributes: { queue: "w", state: "busy" } },
       { value: 2, attributes: { queue: "w", state: "free" } },
       { value: 1, attributes: { queue: "other", state: "busy" } },
@@ -539,8 +535,8 @@ describe("workerMetrics", () => {
 
     one.onSettled?.({ ...started, outcome: "done", runMs: 1 });
     all = await collect();
-    expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "busy" })).toBe(2);
-    expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "free" })).toBe(3);
+    expect(valueAt(all, "fairmq.worker.slots", { queue: "w", state: "busy" })).toBe(2);
+    expect(valueAt(all, "fairmq.worker.slots", { queue: "w", state: "free" })).toBe(3);
   });
 
   it("stops counting a disposed worker's slots, and reports 0 once its queue has none", async () => {
@@ -556,14 +552,14 @@ describe("workerMetrics", () => {
     one.dispose();
     one.onSettled({ ...started, outcome: "done", runMs: 1 });
     let all = await collect();
-    expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "busy" })).toBe(0);
-    expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "free" })).toBe(3);
-    expect(points(all, "fairqueue.item.duration")).toEqual([]);
+    expect(valueAt(all, "fairmq.worker.slots", { queue: "w", state: "busy" })).toBe(0);
+    expect(valueAt(all, "fairmq.worker.slots", { queue: "w", state: "free" })).toBe(3);
+    expect(points(all, "fairmq.item.duration")).toEqual([]);
 
     two.dispose();
     bare.dispose();
     all = await collect();
-    expect(points(all, "fairqueue.worker.slots")).toEqual([
+    expect(points(all, "fairmq.worker.slots")).toEqual([
       { value: 0, attributes: { queue: "w", state: "busy" } },
       { value: 0, attributes: { queue: "w", state: "free" } },
       { value: 0, attributes: { queue: "bare", state: "busy" } },
@@ -577,10 +573,10 @@ describe("workerMetrics", () => {
     hooks.onStart(started);
     hooks.onSettled({ ...started, outcome: "skipped", runMs: 0 });
     const all = await collect();
-    expect(points(all, "fairqueue.item.duration")).toEqual([]);
-    expect(points(all, "fairqueue.item.wait")).toEqual([
+    expect(points(all, "fairmq.item.duration")).toEqual([]);
+    expect(points(all, "fairmq.item.wait")).toEqual([
       { value: expect.objectContaining({ count: 1 }), attributes: { queue: "w" } },
     ]);
-    expect(valueAt(all, "fairqueue.worker.slots", { queue: "w", state: "busy" })).toBe(0);
+    expect(valueAt(all, "fairmq.worker.slots", { queue: "w", state: "busy" })).toBe(0);
   });
 });

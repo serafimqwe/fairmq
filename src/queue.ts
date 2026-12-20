@@ -103,7 +103,7 @@ export interface GroupedAddInput {
   cost?: number;
   /**
    * A W3C `traceparent` (`00-<trace id>-<span id>-<flags>`), handed to the worker as `item.trace`;
-   * `withTrace` from `@jacksonserafim/fairqueue/otel` fills it from the active span.
+   * `withTrace` from `fairmq/otel` fills it from the active span.
    */
   trace?: string;
 }

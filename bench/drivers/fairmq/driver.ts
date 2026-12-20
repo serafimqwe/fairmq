@@ -1,23 +1,23 @@
-/** fairqueue, the library under test: the commit checked out, through the `workspace:*` link. */
+/** FairMQ, the library under test: the commit checked out, through the `workspace:*` link. */
 import { readFileSync } from "node:fs";
 import {
   defineGroupedCommands,
   GroupedQueue,
   loadGroupedScripts,
   startGroupedWorker,
-} from "@jacksonserafim/fairqueue";
-import type { GroupedQueueOptions, GroupedRedis } from "@jacksonserafim/fairqueue";
+} from "fairmq";
+import type { GroupedQueueOptions, GroupedRedis } from "fairmq";
 import { connectRedis } from "../connection.js";
 import type { ConnectionRole } from "../connection.js";
 import { decodePayload, encodePayload } from "../payload.js";
 import type { BenchItem, Driver, QueueSpec } from "../types.js";
-import { FAIRQUEUE_CONFIG, FAIRQUEUE_HISTORY } from "./config.js";
+import { FAIRMQ_CONFIG, FAIRMQ_HISTORY } from "./config.js";
 
-const DOCS = "https://github.com/serafimqwe/fairqueue#readme";
+const DOCS = "https://github.com/serafimqwe/fairmq#readme";
 
 function packageVersion(): string {
   const url = new URL("../../../package.json", import.meta.url);
-  // SAFETY: the repository root's package.json is fairqueue's.
+  // SAFETY: the repository root's package.json is FairMQ's.
   return (JSON.parse(readFileSync(url, "utf8")) as { version: string }).version;
 }
 
@@ -26,7 +26,7 @@ function queueOptions(spec: QueueSpec): GroupedQueueOptions {
     name: spec.name,
     ordered: spec.ordered,
     leaseMs: spec.leaseMs,
-    history: FAIRQUEUE_HISTORY ? {} : false,
+    history: FAIRMQ_HISTORY ? {} : false,
   };
   if (spec.ratePerSecond !== undefined) {
     options.ratePerSecond = spec.ratePerSecond;
@@ -52,15 +52,15 @@ async function connect(url: string, role: ConnectionRole): Promise<GroupedRedis>
 }
 
 const driver: Driver = {
-  name: "fairqueue",
-  version: FAIRQUEUE_HISTORY ? `${packageVersion()}+history` : packageVersion(),
+  name: "fairmq",
+  version: FAIRMQ_HISTORY ? `${packageVersion()}+history` : packageVersion(),
   supports: new Set(["groups", "ordered", "groupRate", "delay", "batchAdd"]),
   docs: {
     groups: DOCS,
     ordered: DOCS,
     groupRate: DOCS,
     delay: DOCS,
-    batchAdd: "https://github.com/serafimqwe/fairqueue#producing-in-bulk-addmany",
+    batchAdd: "https://github.com/serafimqwe/fairmq#producing-in-bulk-addmany",
   },
 
   async producer(config) {
@@ -93,8 +93,8 @@ const driver: Driver = {
       queue,
       blocking,
       concurrency: config.concurrency,
-      maxAttempts: FAIRQUEUE_CONFIG.maxAttempts,
-      backoffMs: () => FAIRQUEUE_CONFIG.backoffMs,
+      maxAttempts: FAIRMQ_CONFIG.maxAttempts,
+      backoffMs: () => FAIRMQ_CONFIG.backoffMs,
       log: {
         warn: (fields, msg) => console.warn(msg, String(fields.err)),
         error: (fields, msg) => console.error(msg, String(fields.err)),

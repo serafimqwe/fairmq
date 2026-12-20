@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { GroupedDefer } from "../src/index.js";
 
 describe("GroupedDefer.is", () => {
-  it("recognizes a defer from this copy of fairqueue or another", () => {
+  it("recognizes a defer from this copy of FairMQ or another", () => {
     const fromOtherCopy = Object.assign(new Error("deferred 5ms"), {
       [Symbol.for("fairqueue.GroupedDefer")]: true,
       delayMs: 5,

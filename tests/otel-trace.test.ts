@@ -28,7 +28,7 @@ let url: string;
 let redis: ReturnType<typeof defineGroupedCommands>;
 const exporter = new InMemorySpanExporter();
 const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
-const tracer: Tracer = provider.getTracer("fairqueue-test");
+const tracer: Tracer = provider.getTracer("fairmq-test");
 const contextManager = new AsyncLocalStorageContextManager();
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -197,13 +197,13 @@ describe("traceHooks", () => {
     expect(linkedTo(span)).toEqual([producer.spanContext().spanId]);
     expect(span?.spanContext().traceId).not.toBe(producer.spanContext().traceId);
     expect(span?.attributes).toEqual({
-      "messaging.system": "fairqueue",
+      "messaging.system": "fairmq",
       "messaging.operation.type": "process",
       "messaging.operation.name": "process",
       "messaging.destination.name": "q",
-      "fairqueue.queue": "q",
-      "fairqueue.attempt": 1,
-      "fairqueue.outcome": "done",
+      "fairmq.queue": "q",
+      "fairmq.attempt": 1,
+      "fairmq.outcome": "done",
     });
     expect(span?.status.code).toBe(SpanStatusCode.UNSET);
     const nested = exporter.getFinishedSpans().find((s) => s.name === "send reply");
@@ -225,7 +225,7 @@ describe("traceHooks", () => {
     expect(span?.links).toEqual([]);
     expect(span?.parentSpanContext?.spanId).toBe(producer.spanContext().spanId);
     expect(span?.spanContext().traceId).toBe(producer.spanContext().traceId);
-    expect(span?.attributes["fairqueue.group"]).toBe("vip");
+    expect(span?.attributes["fairmq.group"]).toBe("vip");
   });
 
   it("gives every attempt its own span with the same link; failures carry an error status", async () => {
@@ -240,8 +240,8 @@ describe("traceHooks", () => {
     });
     await until(() => run.settled.length === 2);
     const spans = processSpans();
-    expect(spans.map((s) => s.attributes["fairqueue.attempt"])).toEqual([1, 2]);
-    expect(spans.map((s) => s.attributes["fairqueue.outcome"])).toEqual(["retried", "done"]);
+    expect(spans.map((s) => s.attributes["fairmq.attempt"])).toEqual([1, 2]);
+    expect(spans.map((s) => s.attributes["fairmq.outcome"])).toEqual(["retried", "done"]);
     expect(spans.map(linkedTo)).toEqual([
       [producer.spanContext().spanId],
       [producer.spanContext().spanId],
@@ -279,7 +279,7 @@ describe("traceHooks", () => {
     await until(() => run.settled.length === 3);
 
     const spans = processSpans();
-    expect(spans.map((s) => s.attributes["fairqueue.outcome"])).toEqual([
+    expect(spans.map((s) => s.attributes["fairmq.outcome"])).toEqual([
       "deferred",
       "dropped",
       "done",
@@ -337,7 +337,7 @@ describe("traceHooks", () => {
     expect(run.settled[0]?.item.trace).toBeUndefined();
     const spans = processSpans().slice(0, 2);
     expect(spans.map((s) => s.links)).toEqual([[], []]);
-    expect(spans.map((s) => s.attributes["fairqueue.outcome"])).toEqual(["done", "skipped"]);
+    expect(spans.map((s) => s.attributes["fairmq.outcome"])).toEqual(["done", "skipped"]);
     expect(spans.map((s) => s.status.code)).toEqual([SpanStatusCode.UNSET, SpanStatusCode.UNSET]);
   });
 
@@ -369,7 +369,7 @@ describe("traceHooks", () => {
     const [span] = processSpans();
     expect(processSpans()).toHaveLength(1);
     expect(span?.status).toEqual({ code: SpanStatusCode.ERROR, message: "lost" });
-    expect(span?.attributes["fairqueue.outcome"]).toBe("lost");
+    expect(span?.attributes["fairmq.outcome"]).toBe("lost");
   });
 });
 
@@ -390,19 +390,19 @@ describe("traceProducer", () => {
     expect(a?.parentSpanContext?.spanId).toBe(request.spanContext().spanId);
     expect(a?.spanContext().traceId).toBe(request.spanContext().traceId);
     expect(a?.attributes).toEqual({
-      "messaging.system": "fairqueue",
+      "messaging.system": "fairmq",
       "messaging.operation.type": "send",
       "messaging.operation.name": "send",
       "messaging.destination.name": "q",
-      "fairqueue.queue": "q",
+      "fairmq.queue": "q",
       "messaging.message.id": "a",
-      "fairqueue.group": "vip",
-      "fairqueue.duplicate": false,
+      "fairmq.group": "vip",
+      "fairmq.duplicate": false,
     });
-    expect(b?.attributes["fairqueue.group"]).toBeUndefined();
+    expect(b?.attributes["fairmq.group"]).toBeUndefined();
     expect(await producer.add({ id: "a", group: "vip-1", sub: "s", payload: "again" })).toBe(false);
     const again = sendSpans()[2];
-    expect(again?.attributes["fairqueue.duplicate"]).toBe(true);
+    expect(again?.attributes["fairmq.duplicate"]).toBe(true);
     expect(again?.status.code).toBe(SpanStatusCode.UNSET);
     expect(a?.status.code).toBe(SpanStatusCode.UNSET);
     expect((await q.get("a"))?.trace).toBe(
@@ -457,17 +457,17 @@ describe("traceProducer", () => {
     expect(sendSpans()).toHaveLength(2);
     expect(first?.kind).toBe(SpanKind.PRODUCER);
     expect(first?.attributes).toEqual({
-      "messaging.system": "fairqueue",
+      "messaging.system": "fairmq",
       "messaging.operation.type": "send",
       "messaging.operation.name": "send",
       "messaging.destination.name": "q",
-      "fairqueue.queue": "q",
+      "fairmq.queue": "q",
       "messaging.batch.message_count": 3,
-      "fairqueue.group": "vip",
-      "fairqueue.duplicate_count": 1,
+      "fairmq.group": "vip",
+      "fairmq.duplicate_count": 1,
     });
     expect(second?.attributes["messaging.batch.message_count"]).toBe(2);
-    expect(second?.attributes).not.toHaveProperty("fairqueue.group");
+    expect(second?.attributes).not.toHaveProperty("fairmq.group");
     expect((await q.get("old"))?.trace).toBeUndefined();
 
     const run = work(q, async () => {}, { recordMessageId: true });
