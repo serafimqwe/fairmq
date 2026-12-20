@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.svg">
+    <img alt="FairMQ: fair, grouped job queues for Valkey and Redis" src="assets/brand/banner-light.svg" width="800">
+  </picture>
+</p>
+
 # FairMQ
 
 > **Renamed from `@jacksonserafim/fairqueue`.** To migrate, change the import
