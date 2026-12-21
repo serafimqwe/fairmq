@@ -39,7 +39,7 @@ burst; see [Sizing the burst](rate-limits.md#sizing-the-burst)). For conversatio
 | Railway (container)                   | Yes, you configure it      | yes                                    | you configure it             | AOF with a volume                                             |
 | Render Key Value                      | Likely                     | to be checked                          | chosen at creation           | disk on paid plans                                            |
 
-For getbots, which runs on AWS: **node-based ElastiCache**, a Multi-AZ
+A production deployment on AWS uses **node-based ElastiCache**, a Multi-AZ
 replica and `noeviction`, with the idempotent handler; cluster mode
 disabled, or enabled once one queue needs more than one core
 ([sharding](production.md#sharding-a-queue-across-names)). If losing an

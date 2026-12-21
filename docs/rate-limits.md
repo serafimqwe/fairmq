@@ -37,7 +37,7 @@ applied, and the phone number's throughput changes the next second.
 
 ## Sharing a limit between queues
 
-[Example 6](../examples/06-split-campaign-and-replies.ts) is the design of getbots' `campaign` and `response` queues. In a
+[Example 6](../examples/06-split-campaign-and-replies.ts) splits a `campaign` queue from a `replies` queue that share one number's send budget. In a
 single queue, rotation is between GROUPS (phone numbers); within the phone number, campaign and
 conversation compete for the same bucket, and the 1,000 sends were ready before the
 first reply. Separated, each queue has its own bucket PER PHONE NUMBER, and the
