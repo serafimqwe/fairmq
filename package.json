@@ -13,7 +13,7 @@
     "valkey"
   ],
   "license": "MIT",
-  "author": "Jackson Vieira <jackson@getbots.com.br>",
+  "author": "Jackson Serafim <jackson@getbots.com.br>",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/serafimqwe/fairmq.git"
