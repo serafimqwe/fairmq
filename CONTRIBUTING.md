@@ -155,5 +155,4 @@ tags the version and publishes it to npm. Don't change the version in
 
 ## Reporting a security issue
 
-Don't open a public issue. Use **Security → Report a vulnerability** on the
-GitHub repo to report it privately.
+Don't open a public issue: see [SECURITY.md](SECURITY.md).
