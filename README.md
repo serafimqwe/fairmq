@@ -7,9 +7,6 @@
 
 # FairMQ
 
-> **Renamed from `@jacksonserafim/fairqueue`.** To migrate, change the import
-> to `fairmq`; nothing else changes, and the data in Valkey stays as it is.
-
 Grouped queue on Valkey/Redis. The producer says who each item belongs to
 (`group` and `sub`), and `claim` decides whose turn it is:
 
