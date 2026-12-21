@@ -110,7 +110,7 @@ bench/                      # a pnpm workspace package, so competitor libraries 
 ## Reporting
 
 - `report.md` per session: the environment first (CPU, cores per role, kernel, governor, Docker, the server and its version, Node, every library's version, git SHA, calibration result), then one table per workload: library, median, min–max, supported.
-- Every workload is published, including the ones FairMQ loses. Each claim in the README links the raw results it comes from.
+- Every workload is published, including the ones FairMQ loses. Each claim in the README and in docs/benchmarks.md links the raw results it comes from.
 - `not supported` cells link the library's docs.
 
 ## Sub-issues

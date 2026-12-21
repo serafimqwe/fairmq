@@ -153,7 +153,7 @@ export interface GroupedRedis extends Redis, GroupedCommands {}
 /** A cluster client with the scripts: each queue's keys share one hash tag, so one slot. */
 export interface GroupedCluster extends Cluster, GroupedCommands {}
 
-// Past 500 items a chunk saves no CPU per add and only blocks Valkey longer (README, Performance).
+// Past 500 items a chunk saves no CPU per add and only blocks Valkey longer (docs/benchmarks.md, addMany).
 const ADD_MANY_CHUNK = 500;
 
 /** The scripts registered on a client; one client serves every queue. */
