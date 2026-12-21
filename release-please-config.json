@@ -9,6 +9,7 @@
       "prerelease": true,
       "prerelease-type": "beta",
       "versioning": "prerelease",
+      "bump-minor-pre-major": true,
       "extra-files": [{ "type": "generic", "path": "README.md" }]
     }
   }
