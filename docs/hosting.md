@@ -20,7 +20,7 @@ Where `CLIENT UNBLOCK` is refused, the worker logs `CLIENT UNBLOCK
 refused; idle waits fall back to the server timeout` once and carries on.
 What changes: a deferred item or a bucket token can start up to ~100 ms
 late, and a high per-group rate with a small burst yields less (raise the
-burst; see "Sizing the burst" in the README). For conversation replies,
+burst; see [Sizing the burst](rate-limits.md#sizing-the-burst)). For conversation replies,
 100 ms rarely matters; for a steady 80/s per phone number, it does.
 
 ## Summary

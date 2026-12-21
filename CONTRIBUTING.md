@@ -14,7 +14,9 @@ git clone https://github.com/serafimqwe/fairmq.git
 cd fairmq
 pnpm install
 pnpm typecheck
-pnpm test
+pnpm test    # starts a Valkey via Testcontainers: needs Docker
+pnpm lua     # builds and checks src/lua/ and regenerates src/generated/scripts.ts
+pnpm build   # fails if the generated file is stale
 ```
 
 The tests start a throwaway Valkey through Testcontainers, so Docker must be
@@ -77,10 +79,19 @@ line, two at most; when a comment explains _what_, rename instead.
 
 ### Changing a Lua script
 
-Each operation is one atomic Lua script. After editing `src/lua/`, run
-`pnpm lua`: it checks every script (Lua 5.1 syntax, no stray globals, every
-declared argument used) and regenerates `src/generated/scripts.ts`. Commit
-both. [`src/lua/README.md`](src/lua/README.md) describes the key model.
+Each operation is one atomic Lua script. The scripts are `.lua` files in
+`src/lua/`, one per command, with the shared functions in `src/lua/lib/`.
+Each one's header declares its arguments by name (`--- @arg id`), and the TS
+builds ARGV from that same declaration: swapping the position of two
+arguments does not compile.
+
+After editing `src/lua/`, run `pnpm lua`: it parses each script as Lua 5.1
+and rejects any global that is not part of the Valkey API, any argument that
+is undeclared or never read, and `ARGV` read by position, then regenerates
+`src/generated/scripts.ts`. Commit both. `loadGroupedScripts(redis)` does
+`SCRIPT LOAD` of all of them at startup, so a script the server rejects
+fails there and not on the first item. Details and the key model in
+[`src/lua/README.md`](src/lua/README.md).
 
 If a change alters the key layout in Valkey (a new key, a field that means
 something else), say so in the pull request. A deploy then needs the queue

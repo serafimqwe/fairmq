@@ -21,9 +21,15 @@
   "files": [
     "dist",
     "src",
+    "docs/guide.md",
+    "docs/features.md",
+    "docs/rate-limits.md",
+    "docs/schedules.md",
+    "docs/observability.md",
+    "docs/metrics.md",
     "docs/production.md",
     "docs/hosting.md",
-    "docs/metrics.md",
+    "docs/benchmarks.md",
     "AGENTS.md",
     "CHANGELOG.md"
   ],

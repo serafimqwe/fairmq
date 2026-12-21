@@ -251,7 +251,7 @@ at most. Two **different** workers can still run the same item at once.
 ### `maxAttempts`, `backoffMs` and `isTerminal`
 
 - Network error or 5xx: throw, and the item comes back after `backoffMs`. Use
-  jitter (see the README) so retries of many items don't land together.
+  jitter (see [Retry and backoff](features.md#retry-and-backoff-without-taking-down-the-external-service)) so retries of many items don't land together.
 - `429` with `Retry-After`: `throw new GroupedDefer(ms)`, which doesn't use
   up an attempt.
 - An error that won't get better (invalid phone number, rejected template):
@@ -376,8 +376,8 @@ ready in the queue, on Valkey's clock) and `runMs` (handler duration) per
 Every key of a queue shares one hash tag (`gq:{<name>}:`), and every
 operation is a Lua script, which Valkey runs on its single main thread. So
 one queue is served by **one Valkey core**, however many workers you add.
-The measured ceiling is in the README, under
-[Ceiling of one queue](../README.md#ceiling-of-one-queue). Past it, split
+The measured ceiling is in the benchmarks, under
+[Ceiling of one queue](benchmarks.md#ceiling-of-one-queue). Past it, split
 the logical queue into N queues with their own names: `replies-0` …
 `replies-3`.
 

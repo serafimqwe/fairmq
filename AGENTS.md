@@ -1,8 +1,7 @@
 # FairMQ for agents
 
 How to install `fairmq` and wire it into a project. To
-work on FairMQ itself, start from the "Development" section of the
-[README](README.md) and [CONTRIBUTING](CONTRIBUTING.md), and write commit
+work on FairMQ itself, start from [CONTRIBUTING](CONTRIBUTING.md), and write commit
 messages, docs and code comments in English. Comments say why, in one line:
 see "Comments" in CONTRIBUTING.
 
@@ -163,26 +162,26 @@ The integration is ready when all six steps hold and every item of the
 - **Multi-step items** that keep their step: `GroupedDefer` with
   `payload`, example 5.
 - **Charts without Prometheus or OTel**: the `history` queue option and
-  `queue.history()` ("Observability" in the README); with OTel, leave it off.
+  `queue.history()` ([docs/observability.md](docs/observability.md)); with OTel, leave it off.
 - **Burst size**: `burst ≥ ceil(ratePerSecond × 0.01) + 1` ("Sizing the
-  burst" in the README).
+  burst" in [docs/rate-limits.md](docs/rate-limits.md)).
 - **Debugging a stuck item** without reading keys by hand: `queue.get(id)`
   and `queue.list(state, { cursor, limit })`.
 - **One queue is not fast enough** (it runs on one Valkey core, ~58k
-  items/s on a laptop: "Ceiling of one queue" in the README): split it into
+  items/s on a laptop: "Ceiling of one queue" in [docs/benchmarks.md](docs/benchmarks.md)): split it into
   N names on separate instances, the shard picked by a stable hash of the
   group. "Sharding a queue across names" in
   [docs/production.md](docs/production.md).
 - **Inspecting or reprocessing dropped items**: `queue.listDropped`,
   `queue.retryDropped(id)`, `queue.purgeDropped({ olderThanMs })`; "Dead
-  letter queue (DLQ)" in the README.
+  letter queue (DLQ)" in [docs/features.md](docs/features.md).
 - **Stopping a group while its service is down** (a breaker, an
   operator's brake): `queue.pause(group, untilMs?)` / `resume`, or
   `pauseAll` / `resumeAll` for the whole queue; "Pausing a group or the
-  queue" in the README.
+  queue" in [docs/rate-limits.md](docs/rate-limits.md).
 - **Recurring work** (a daily report, a sync every 5 minutes):
   `queue.schedule(key, { every, item })`, leaving `item.sub` to its default
   (a subgroup per schedule); a `cron` rule needs `cron-parser` installed.
-  "Schedules (repeated items)" in the README.
+  [docs/schedules.md](docs/schedules.md).
 - **What does not exist yet** (priority):
-  "What the queue covers" and "Status" in the README.
+  [docs/features.md](docs/features.md) and "Status" in the [README](README.md#status).
