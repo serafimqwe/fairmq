@@ -169,19 +169,18 @@ GroupMQ drains a backlog faster: FairMQ claims one item per script call, which #
 - [AGENTS.md](AGENTS.md): wiring the queue into a service, step by step, for coding agents.
 - [Contributing](CONTRIBUTING.md): repo setup, tests, Lua scripts and pull requests.
 
-## Where this came from
+## Why it exists
 
-FairMQ was extracted from [getbots](https://getbots.com.br), where it runs the
-WhatsApp pipeline for many tenants on one Valkey. Each number has its own send
-rate from Meta, so one tenant firing a 10,000-contact campaign must not delay
-another tenant's live replies — and inside a single conversation, messages
-still have to go out in order.
+[getbots](https://getbots.com.br) runs many tenants' WhatsApp messaging on one
+Valkey, and Meta caps the send rate per number. The hard case is a tenant
+blasting a 10,000-contact campaign while another tenant needs one reply out
+right now — without the campaign holding it back, and without losing the order
+of messages inside a single conversation.
 
-That is the whole shape of the problem: fair rotation between groups so no
-tenant starves, a token bucket per group so each number stays under its Meta
-limit, and order per subgroup so a conversation reads right. Nothing in the
-queue is specific to WhatsApp, though — the same shape fits any per-tenant,
-rate-limited, partly-ordered workload.
+FairMQ is the piece that was pulled out to handle that: it rotates fairly across
+groups, meters each group against its own budget, and keeps each subgroup in
+order. None of it is tied to WhatsApp — it fits any workload that is
+per-tenant, rate-limited, and ordered in places.
 
 ## Status
 
