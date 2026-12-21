@@ -5,6 +5,39 @@ version may break the API; a change to the key layout in Valkey is always
 marked here with **keys**, because it requires draining the queue (or
 using a new one) before the deploy.
 
+## [0.1.0-beta.3](https://github.com/serafimqwe/fairmq/compare/v0.1.0-beta.2...v0.1.0-beta.3) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* install and import fairmq instead of @jacksonserafim/fairqueue. The OpenTelemetry instruments and span attributes move from fairqueue.* to fairmq.*.
+
+### Features
+
+* **bench:** run the benchmark on Valkey 8, Redis 7.4 and Redis 8 ([#53](https://github.com/serafimqwe/fairmq/issues/53)) ([16979bc](https://github.com/serafimqwe/fairmq/commit/16979bccd18c14e38edb4216131b56f484011e62))
+* OpenTelemetry adapter and metrics reference ([#39](https://github.com/serafimqwe/fairmq/issues/39)) ([aa45c9f](https://github.com/serafimqwe/fairmq/commit/aa45c9f781ac73644b008fda40515273204c599e))
+* **otel:** traceProducer, a PRODUCER span per add ([#67](https://github.com/serafimqwe/fairmq/issues/67)) ([f97f859](https://github.com/serafimqwe/fairmq/commit/f97f8595850c904b88ffaefa1abf91a5d406f17e))
+* per-minute history in Valkey, opt-in ([#65](https://github.com/serafimqwe/fairmq/issues/65)) ([e3bf7d0](https://github.com/serafimqwe/fairmq/commit/e3bf7d056a182b86b334d4719f8251a41250ab68))
+* rename the package to fairmq ([#76](https://github.com/serafimqwe/fairmq/issues/76)) ([6360684](https://github.com/serafimqwe/fairmq/commit/6360684cf995023be130eca6fa6dfa7238b3e8b2))
+* schedules (repeatable items) with cron or a fixed interval ([#55](https://github.com/serafimqwe/fairmq/issues/55)) ([f279b2c](https://github.com/serafimqwe/fairmq/commit/f279b2cb822cf20de261480b878d335e0664ff66))
+* traces from add to handler through the OTel adapter ([#63](https://github.com/serafimqwe/fairmq/issues/63)) ([a28a4cd](https://github.com/serafimqwe/fairmq/commit/a28a4cd276ef6107c60431a999b60c61efd8e015))
+* worker liveness with a heartbeat key ([#58](https://github.com/serafimqwe/fairmq/issues/58)) ([15e32a4](https://github.com/serafimqwe/fairmq/commit/15e32a40d47cc19ed580da80e293e5e1c1d1776b))
+
+
+### Bug Fixes
+
+* never claim an unordered item before its ready time, self-healing across versions (fix [#57](https://github.com/serafimqwe/fairmq/issues/57)) ([#66](https://github.com/serafimqwe/fairmq/issues/66)) ([00afaf7](https://github.com/serafimqwe/fairmq/commit/00afaf7b92568d1e391181f400d892193a16fa08))
+* pre-release docs, API names and otel worker metrics dispose ([#69](https://github.com/serafimqwe/fairmq/issues/69)) ([43b70bd](https://github.com/serafimqwe/fairmq/commit/43b70bdb2ea665dff3e3ad2f3d55ea166e041325))
+* pre-release engine fixes for schedules, unordered retries and reap repair ([#70](https://github.com/serafimqwe/fairmq/issues/70)) ([859b78a](https://github.com/serafimqwe/fairmq/commit/859b78a75db8dc68b0b315906e9e9a6999baf352))
+* **schedules:** compute the first run time from Valkey's clock (fix [#74](https://github.com/serafimqwe/fairmq/issues/74)) ([#75](https://github.com/serafimqwe/fairmq/issues/75)) ([47ee39e](https://github.com/serafimqwe/fairmq/commit/47ee39ea24ecbfae555ec0526b7a4dca816865a7))
+* **worker:** one worker never runs the same item twice at once after a freeze (fix [#50](https://github.com/serafimqwe/fairmq/issues/50)) ([#71](https://github.com/serafimqwe/fairmq/issues/71)) ([263d6f2](https://github.com/serafimqwe/fairmq/commit/263d6f2fe6ea1d4b5c8a321412c537505b137263))
+* **worker:** stop() right after start returns promptly (fix [#62](https://github.com/serafimqwe/fairmq/issues/62)) ([#68](https://github.com/serafimqwe/fairmq/issues/68)) ([a3a60d2](https://github.com/serafimqwe/fairmq/commit/a3a60d2133670a6eca0550dbdab09491760ba1eb))
+
+
+### Miscellaneous Chores
+
+* release 0.1.0-beta.3 ([6632144](https://github.com/serafimqwe/fairmq/commit/66321442867823e8dd7839020b426dbf213a1f84))
+
 ## [0.1.0-beta.2](https://github.com/serafimqwe/fairqueue/compare/v0.1.0-beta.1...v0.1.0-beta.2) (2026-12-18)
 
 **keys**: the dead letter set (`dead`, `dead:<id>`) and pause (`paused`,
