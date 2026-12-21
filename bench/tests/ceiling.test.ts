@@ -62,7 +62,7 @@ describe("bench ceiling sweep", () => {
     const seen: Array<Workload> = [];
     const ceiling = await sweepWorkers({
       workload: drain,
-      driver: "fairqueue",
+      driver: "fairmq",
       processes: [1, 2, 4, 6, 8, 12],
       runStep: fakeRunner({ 1: 20_000, 2: 38_000, 4: 60_000, 6: 62_000, 8: 70_000 }, seen),
     });
@@ -85,7 +85,7 @@ describe("bench ceiling sweep", () => {
   it("stops on a step that didn't finish, and says when the steps ran out first", async () => {
     const unfinished = await sweepWorkers({
       workload: drain,
-      driver: "fairqueue",
+      driver: "fairmq",
       processes: [1, 2, 4],
       runStep: async (w) => (w.workers.processes === 2 ? [run(30_000, false)] : [run(20_000)]),
     });
@@ -95,7 +95,7 @@ describe("bench ceiling sweep", () => {
 
     const short = await sweepWorkers({
       workload: drain,
-      driver: "fairqueue",
+      driver: "fairmq",
       processes: [1, 2],
       runStep: fakeRunner({ 1: 20_000, 2: 40_000 }, []),
     });

@@ -39,6 +39,11 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
 });
 
+async function serverNowMs(): Promise<number> {
+  const [seconds, micros] = await redis.time();
+  return Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+}
+
 function queue(opts: Partial<GroupedQueueOptions> = {}): GroupedQueue {
   return new GroupedQueue(redis, { name: "dl", ordered: true, leaseMs: 5000, ...opts });
 }
@@ -222,6 +227,35 @@ describe("retryDropped", () => {
     expect((await q.stats()).deadLetters).toBe(0);
     expect((await q.claim(1)).map((i) => i.id)).toEqual(["x"]);
     expect(await q.retryDropped("x")).toBe(false);
+  });
+
+  it("keeps a schedule run's schedule, and runs it again without firing a window", async () => {
+    // Unordered: the retried run must not wait behind the schedule's next run.
+    const q = queue({ ordered: false });
+    const at = await q.schedule("tick", {
+      every: { ms: 300 },
+      item: { group: "g", payload: "p" },
+    });
+    // Due on Valkey's clock, which can be tens of ms off from the host's.
+    await vi.waitFor(async () => expect(await serverNowMs()).toBeGreaterThanOrEqual(at), {
+      timeout: 5000,
+      interval: 10,
+    });
+    const [run] = await q.claim(1);
+    expect(await q.startScheduledRun(run)).toBe("run");
+    await q.ack(run.id, run.token, "dropped", { reason: "terminal" });
+    const [dead] = (await q.listDropped()).items;
+    expect(dead).toMatchObject({ id: `tick:${at}`, schedule: "tick" });
+
+    const before = await q.listSchedules();
+    expect(await q.retryDropped(run.id)).toBe(true);
+    const again = (await q.claim(5)).find((i) => i.id === run.id);
+    if (again === undefined) {
+      throw new Error("the retried run was not claimed");
+    }
+    expect(again.schedule).toBe("tick");
+    expect(await q.startScheduledRun(again)).toBe("run");
+    expect(await q.listSchedules()).toEqual(before);
   });
 
   it("returns false for an unknown id", async () => {

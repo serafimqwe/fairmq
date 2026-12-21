@@ -78,7 +78,7 @@ export type ItemHandler = (item: HandledItem) => Promise<void>;
 
 export interface Driver {
   name: string;
-  /** The library's exact version (fairqueue: the commit under test). */
+  /** The library's exact version (FairMQ: the commit under test). */
   version: string;
   supports: ReadonlySet<Feature>;
   /** Where the library documents each feature, or why it lacks it; the report links it. */

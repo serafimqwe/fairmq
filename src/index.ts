@@ -14,8 +14,6 @@ export {
   type GroupedQueueStats,
   type GroupedRedis,
   type GroupRate,
-  type GroupWaiting,
-  type GroupWaitingState,
 } from "./queue.js";
 export {
   combineHooks,
@@ -43,6 +41,25 @@ export type {
   GroupedDroppedPage,
   GroupedDropReason,
 } from "./dead-letter.js";
+export {
+  GROUP_STATS_BUDGET,
+  type GroupStats,
+  type GroupWaiting,
+  type GroupWaitingState,
+} from "./groups.js";
+export type { GroupedWorkerInfo } from "./liveness.js";
+export type {
+  GroupedHistoryBucket,
+  GroupedHistoryOptions,
+  GroupedHistoryRange,
+} from "./history.js";
+export type {
+  GroupedRunStart,
+  GroupedScheduleEvery,
+  GroupedScheduleInfo,
+  GroupedScheduleInput,
+  GroupedScheduleItem,
+} from "./schedules.js";
 export { createMicroBatcher, type MicroBatcher } from "./batcher.js";
 export {
   BudgetExceededError,

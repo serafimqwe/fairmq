@@ -1,6 +1,6 @@
 # Going to production
 
-What to check before putting a fairqueue queue in front of customers. Each
+What to check before putting a FairMQ queue in front of customers. Each
 item says what to do and what happens if you don't. Where to host Valkey
 is in [hosting.md](hosting.md).
 
@@ -61,6 +61,9 @@ mode with 50 thousand conversations. One million idle items ≈ 650 MB. Plan
 for the worst backlog (a whole campaign enqueued at once) and leave headroom
 for the AOF rewrite fork, which can double the pages touched during the
 rewrite.
+
+The `history` option adds one 128-byte hash per minute with settles, ~1.1 MB
+per queue for the full 7 days.
 
 A large payload costs memory and network on every `claim`: store the id of
 the thing (the message, the contact) and read the rest from the database in
@@ -173,7 +176,8 @@ process.once("SIGINT", shutdown);
 ```
 
 `stop` stops claiming items, waits for the running ones up to
-`drainTimeoutMs` (default 25 s) and returns. **Keep `drainTimeoutMs`
+`drainTimeoutMs` (default 25 s), then takes up to 2 s more to unlist the
+worker from `queue.workers()`, and returns. **Keep `drainTimeoutMs + 2 s`
 below the orchestrator's deadline** between SIGTERM and SIGKILL
 (`terminationGracePeriodSeconds`, 30 s on Kubernetes; 30 s on ECS via
 `stopTimeout`), with headroom to close the connections.
@@ -183,10 +187,31 @@ worker's `reap` returns the item, counting an attempt. The price is the item
 running again, perhaps having already done part of the work — the reason for
 section 4.
 
-Rolling deploys are safe: keys don't change between versions of this beta,
-and each version runs its own scripts (ioredis calls them by the SHA of their
-content). If a future version changes the key format, the
-[CHANGELOG](../CHANGELOG.md) will say so.
+### Upgrades and rollbacks
+
+Each version runs its own scripts (ioredis calls them by the SHA of their
+content), so two versions can share a queue only while their key layouts
+agree. Before any upgrade or rollback, read the [CHANGELOG](../CHANGELOG.md)
+between the two versions: an entry marked **keys** changes the layout, and
+the queue must be drained before the deploy. Rolling back crosses the same
+entries in reverse.
+
+**beta.2 → beta.3.** No drain needed, and a rolling deploy is safe: `reap` on
+a beta.3 worker gives back the deferred items a beta.2 worker strands. Don't
+call `schedule()` until every worker runs beta.3: a beta.2 worker would run a
+schedule's item as a plain one and never fire the next window. If one did,
+calling `schedule()` again once every worker runs beta.3 moves the schedule
+on to its next window, without running the one that already ran.
+
+**beta.3 → beta.2 (rollback)** is not safe for:
+
+- **unordered queues with delayed or retried items:** beta.2 doesn't read
+  the `later:` sets, so the items there wait forever. Stop producing delayed
+  items and wait until `deferred` is 0 in `stats()` and the items it held
+  have run before rolling back;
+- **schedules:** beta.2 doesn't fire windows. `unschedule` every schedule
+  (`listSchedules` lists them) before rolling back, and set them again after
+  the next upgrade.
 
 ## 4. The handler
 
@@ -210,10 +235,23 @@ both run, and the first gets `false` from `ack` (the `stale` counter). If
 frozen for longer than `leaseMs` (a stalled VM, a paused container) does the
 same to every item in flight: the first `reap` after it returns them all.
 
+A worker never runs two copies of an item at once itself: when it claims an
+item that is still running in one of its own slots, it puts the item back for
+500 ms (`DUPLICATE_DEFER_MS`) without spending an attempt, until the first run
+ends. A put-back counts as `deferred`; it fires no `onStart`/`onSettled`,
+calls no handler and fires no schedule window. The first put-back while that
+run goes on is logged at `debug` (`grouped item claimed while still running
+here; putting it back until that run ends`), when the logger has `debug`.
+If the first run has been going for more than 5 × `leaseMs`
+(`STUCK_RUN_LEASES`), the worker treats it as stuck, logs a warning
+(`grouped item still running after 5 leases; running it again`) and runs the
+new copy alongside it, so a hung handler delays its item by about 5 leases
+at most. Two **different** workers can still run the same item at once.
+
 ### `maxAttempts`, `backoffMs` and `isTerminal`
 
 - Network error or 5xx: throw, and the item comes back after `backoffMs`. Use
-  jitter (see the README) so retries of many items don't land together.
+  jitter (see [Retry and backoff](features.md#retry-and-backoff-without-taking-down-the-external-service)) so retries of many items don't land together.
 - `429` with `Retry-After`: `throw new GroupedDefer(ms)`, which doesn't use
   up an attempt.
 - An error that won't get better (invalid phone number, rejected template):
@@ -264,24 +302,39 @@ turn the set off with `deadLetter: false`.
 
 ## 5. Observing
 
-`queue.stats()` is O(1): call it every 10–30 s and export it. Alerts worth
-having:
+`queue.stats()` is O(1): call it every 10–30 s and export it. The
+OpenTelemetry adapter (`fairmq/otel`) does it for you; the
+[metrics reference](metrics.md) lists its instruments and has these alerts
+in PromQL. Alerts worth having:
 
-| Signal             | Alert when                                     | Usually means                                                         |
-| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------- |
-| `oldestAwaitingMs` | exceeds the SLA (e.g. 60 s for conversations)  | worker stopped, too few workers, or group rate too low                |
-| `dropped` rate     | > 0 sustained                                  | external service refusing, bad payload, item that crashes the process |
-| `reaped` rate      | > 0 sustained                                  | processes dying with items in flight (OOM, deploy without `stop`)     |
-| `stale` rate       | > 0                                            | short lease or blocked event loop                                     |
-| `deadLetters`      | near `deadLetter.maxCount`                     | drops outpace triage: the oldest dead letters are being trimmed       |
-| `inflight`         | near `processes × concurrency` for a long time | slow handler: more workers or more concurrency                        |
-| Valkey memory      | > 70% of `maxmemory`                           | backlog; `add` is going to fail with OOM                              |
+| Signal             | Alert when                                             | Usually means                                                         |
+| ------------------ | ------------------------------------------------------ | --------------------------------------------------------------------- |
+| `oldestAwaitingMs` | exceeds the SLA (e.g. 60 s for conversations)          | worker stopped, too few workers, or group rate too low                |
+| `dropped` rate     | > 0 sustained                                          | external service refusing, bad payload, item that crashes the process |
+| `reaped` rate      | > 0 sustained                                          | processes dying with items in flight (OOM, deploy without `stop`)     |
+| `stale` rate       | > 0                                                    | short lease or blocked event loop                                     |
+| `deadLetters`      | near `deadLetter.maxCount`                             | drops outpace triage: the oldest dead letters are being trimmed       |
+| `inflight`         | near `processes × concurrency` for a long time         | slow handler: more workers or more concurrency                        |
+| `workers`          | 0 for longer than a deploy, or below the count you run | no live worker: crashed, scaled to zero, or can't reach Valkey        |
+| Valkey memory      | > 70% of `maxmemory`                                   | backlog; `add` is going to fail with OOM                              |
 
 When `oldestAwaitingMs` fires, `queue.groupsWaiting(10)` names the groups
 behind and whether they wait for a worker (`ready`), for their rate
 (`rate-limited`) or for a pause to end (`paused`). A paused group's items
 keep aging, so a long pause trips this alert by design; export
 `stats().paused` and `pausedAll` next to it so the alert says why.
+
+To drill into one of those groups, `queue.groupStats(group)` gives its
+`oldestAwaitingMs`, its `awaiting` count and whether it or the queue is paused.
+It reads at most 1,000 subgroups (under 1 ms of Valkey time), so call it on
+demand for a suspect group, not in a loop over every group.
+
+"No live workers" catches the stopped consumer before the backlog does:
+`stats().workers` counts the workers with a heartbeat in their last three
+renewal intervals (`max(3 s, ~leaseMs)`), so a killed worker leaves the count
+about one lease after it dies, and `queue.workers()` says which host and
+pid are missing. Only workers send heartbeats: a producer-only process never
+counts.
 
 ### Emergency brake and circuit breaker
 
@@ -323,8 +376,8 @@ ready in the queue, on Valkey's clock) and `runMs` (handler duration) per
 Every key of a queue shares one hash tag (`gq:{<name>}:`), and every
 operation is a Lua script, which Valkey runs on its single main thread. So
 one queue is served by **one Valkey core**, however many workers you add.
-The measured ceiling is in the README, under
-[Ceiling of one queue](../README.md#ceiling-of-one-queue). Past it, split
+The measured ceiling is in the benchmarks, under
+[Ceiling of one queue](benchmarks.md#ceiling-of-one-queue). Past it, split
 the logical queue into N queues with their own names: `replies-0` …
 `replies-3`.
 
@@ -376,7 +429,7 @@ const repliesFor = (group: string) => shards[shardOf(group, shards.length)];
 await repliesFor(phoneId).add({ id: message.id, group: phoneId, sub: conversationId, payload });
 ```
 
-fairqueue doesn't ship this helper: the hash, N and where each shard lives
+FairMQ doesn't ship this helper: the hash, N and where each shard lives
 are your deployment's choices.
 
 ### Workers
@@ -438,10 +491,12 @@ blocking connection per shard. Check `maxclients` on each instance.
 - [ ] Dedicated blocking connection per worker, `maxRetriesPerRequest: null`
 - [ ] Producer with `enableOfflineQueue: false` in routes
 - [ ] `on("error")` on every connection
-- [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs` < orchestrator deadline
+- [ ] SIGTERM → `worker.stop()` with `drainTimeoutMs + 2 s` < orchestrator deadline
+- [ ] Before an upgrade or rollback, the CHANGELOG's **keys** entries read ([Upgrades and rollbacks](#upgrades-and-rollbacks))
 - [ ] Handler idempotent by `item.id`
 - [ ] `deadLetter` caps sized for the memory budget, or the item stored on the last attempt if it must outlive them
-- [ ] `stats()` exported, alerts on delay and on `dropped` (with `paused`
-      and `pausedAll` next to the delay)
+- [ ] `stats()` exported (`instrumentQueue` in one process), alerts on delay,
+      on `dropped` (with `paused` and `pausedAll` next to the delay) and on
+      `workers` at 0
 - [ ] TLS and password on Valkey; ids in the payload, not personal data
 - [ ] If one queue is past its ceiling: shards on separate instances, picked by a stable hash of the group

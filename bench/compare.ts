@@ -1,8 +1,9 @@
 /**
  * Compares one driver's medians against a baseline session; exits 1 on a regression or any
- * correctness failure, and warns when the two sessions' calibrations differ. Arguments are session
- * directories (or run files).
- *   pnpm --filter fairqueue-bench compare --current results/ci [--baseline baseline] [--driver fairqueue]
+ * correctness failure, and warns when the two sessions' calibrations differ. Sessions on different
+ * servers are refused. Arguments are session directories (or run files).
+ *   pnpm --filter fairmq-bench compare --current results/ci [--baseline baseline] [--driver fairmq]
+ *     [--allow-cross-server]
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -11,6 +12,7 @@ import { calibrationWarnings } from "./lib/calibration.js";
 import type { Calibration } from "./lib/calibration.js";
 import type { SessionEnv } from "./lib/env.js";
 import { median } from "./lib/metrics.js";
+import { serverOfEnv } from "./lib/servers.js";
 import { RESULT_SCHEMA } from "./lib/session.js";
 import type { RunResult, SupportedResult } from "./lib/session.js";
 import { HEADLINE } from "./lib/summary.js";
@@ -35,7 +37,8 @@ const { values } = parseArgs({
   options: {
     current: { type: "string", multiple: true, default: [] },
     baseline: { type: "string", multiple: true, default: [] },
-    driver: { type: "string", default: "fairqueue" },
+    driver: { type: "string", default: "fairmq" },
+    "allow-cross-server": { type: "boolean", default: false },
   },
 });
 
@@ -52,12 +55,19 @@ function runFiles(relative: string): Array<string> {
     .map((f) => path.join(target, f));
 }
 
+/** Runs recorded before the rename still count as the renamed driver's. */
+const FORMER_NAMES: Record<string, string> = { fairmq: "fairqueue" };
+
 /** Supported runs of `driver` by workload; files from another layout (env.json, old runs) are skipped. */
 function load(targets: Array<string>, driver: string): Map<string, Array<SupportedResult>> {
   const byWorkload = new Map<string, Array<SupportedResult>>();
   for (const file of targets.flatMap(runFiles)) {
     const r = JSON.parse(readFileSync(file, "utf8")) as RunResult;
-    if (r.schema !== RESULT_SCHEMA || r.driver !== driver || !r.supported) {
+    if (
+      r.schema !== RESULT_SCHEMA ||
+      (r.driver !== driver && r.driver !== FORMER_NAMES[driver]) ||
+      !r.supported
+    ) {
       continue;
     }
     byWorkload.set(r.workload, [...(byWorkload.get(r.workload) ?? []), r]);
@@ -65,15 +75,20 @@ function load(targets: Array<string>, driver: string): Map<string, Array<Support
   return byWorkload;
 }
 
-/** The first `env.json` calibration found among the targets; `undefined` when there is no `env.json`. */
-function calibrationOf(targets: Array<string>): Calibration | null | undefined {
+/** The first `env.json` found among the targets; `undefined` when there is none. */
+function envOf(targets: Array<string>): SessionEnv | undefined {
   for (const target of targets) {
     const file = path.join(path.resolve(callerDir, target), "env.json");
     if (existsSync(file)) {
-      return (JSON.parse(readFileSync(file, "utf8")) as SessionEnv).calibration ?? null;
+      return JSON.parse(readFileSync(file, "utf8")) as SessionEnv;
     }
   }
   return undefined;
+}
+
+function calibrationOf(targets: Array<string>): Calibration | null | undefined {
+  const env = envOf(targets);
+  return env === undefined ? undefined : (env.calibration ?? null);
 }
 
 function medianOf(
@@ -81,6 +96,18 @@ function medianOf(
   read: (r: SupportedResult) => number | null | undefined,
 ): number | undefined {
   return median((runs ?? []).flatMap((r) => (typeof read(r) === "number" ? [read(r)!] : [])));
+}
+
+const currentEnv = envOf(values.current);
+const baselineEnv = values.baseline.length > 0 ? envOf(values.baseline) : undefined;
+const servers = [currentEnv, baselineEnv].map((e) => (e ? serverOfEnv(e) : null));
+if (servers[0] && servers[1] && servers[0] !== servers[1]) {
+  const message = `the current session ran on ${servers[0]} and the baseline on ${servers[1]}: their numbers measure the servers, not the code`;
+  if (!values["allow-cross-server"]) {
+    console.log(`**⛔ Different servers**: ${message}. --allow-cross-server compares them anyway.`);
+    process.exit(1);
+  }
+  console.log(`**⚠ DIFFERENT SERVERS** (--allow-cross-server): ${message}.\n`);
 }
 
 const current = load(values.current, values.driver);

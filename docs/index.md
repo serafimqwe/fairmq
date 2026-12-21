@@ -2,9 +2,13 @@
 layout: home
 
 hero:
-  name: fairqueue
+  name: FairMQ
   text: Fair job queues on Valkey
   tagline: One customer with 10,000 jobs never holds back the one with a single job. Ordered per conversation, rate-limited per group, in a few hundred lines of TypeScript and Lua.
+  image:
+    light: /assets/brand/mark-light.svg
+    dark: /assets/brand/mark-dark.svg
+    alt: FairMQ
   actions:
     - theme: brand
       text: Get started
@@ -14,7 +18,7 @@ hero:
       link: /production
     - theme: alt
       text: GitHub
-      link: https://github.com/serafimqwe/fairqueue
+      link: https://github.com/serafimqwe/fairmq
 
 features:
   - title: Fair rotation between groups

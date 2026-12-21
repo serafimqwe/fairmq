@@ -3,7 +3,7 @@
   "packages": {
     ".": {
       "release-type": "node",
-      "package-name": "@jacksonserafim/fairqueue",
+      "package-name": "fairmq",
       "include-component-in-tag": false,
       "changelog-path": "CHANGELOG.md",
       "prerelease": true,

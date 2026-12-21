@@ -1,8 +1,7 @@
-# fairqueue for agents
+# FairMQ for agents
 
-How to install `@jacksonserafim/fairqueue` and wire it into a project. To
-work on fairqueue itself, start from the "Development" section of the
-[README](README.md) and [CONTRIBUTING](CONTRIBUTING.md), and write commit
+How to install `fairmq` and wire it into a project. To
+work on FairMQ itself, start from [CONTRIBUTING](CONTRIBUTING.md), and write commit
 messages, docs and code comments in English. Comments say why, in one line:
 see "Comments" in CONTRIBUTING.
 
@@ -12,18 +11,21 @@ The latest version is on the `beta` dist-tag. Check it before installing,
 because the version you remember may be stale:
 
 ```bash
-npm view @jacksonserafim/fairqueue dist-tags   # { beta: '0.1.0-beta.N', ... }
-pnpm add @jacksonserafim/fairqueue@<beta version> ioredis
+npm view fairmq dist-tags   # { beta: '0.1.0-beta.N', ... }
+pnpm add fairmq@<beta version> ioredis
 ```
 
 Pin the exact version in `package.json` (no `^`): in a `0.x` beta, a minor
-version can change the API. Before upgrading, read the
+version can change the API. Before upgrading or rolling back, read the
 [CHANGELOG](CHANGELOG.md) between the two versions; an entry marked
-**keys** requires draining the queue before the deploy.
+**keys** requires draining the queue before the deploy ("Upgrades and
+rollbacks" in [docs/production.md](docs/production.md)).
 
 Requires Node 22+, `ioredis` 5 (peer dependency), and Redis 6.2+ or Valkey,
-standalone or in cluster mode. In cluster mode, pass an ioredis `Cluster`
-wherever a `Redis` appears below, the blocking one included ("Cluster" in
+standalone or in cluster mode. Two optional peers, needed only when used:
+`cron-parser@5` for `cron` schedules, and `@opentelemetry/api` >= 1.7 for
+the `fairmq/otel` entry point. In cluster mode, pass an
+ioredis `Cluster` wherever a `Redis` appears below, the blocking one included ("Cluster" in
 [docs/production.md](docs/production.md)).
 
 ## Wire it into a service
@@ -46,14 +48,14 @@ Each step ends in a state you can check.
      GroupedQueue,
      loadGroupedScripts,
      startGroupedWorker,
-   } from "@jacksonserafim/fairqueue";
+   } from "fairmq";
 
    const redis = defineGroupedCommands(new Redis(process.env.VALKEY_URL!));
    redis.on("error", (err) => log.warn({ err }, "valkey connection error"));
    await loadGroupedScripts(redis);
    const policy = /maxmemory_policy:(\S+)/.exec(await redis.info("memory"))?.[1];
    if (policy !== undefined && policy !== "noeviction") {
-     throw new Error(`Valkey maxmemory-policy is ${policy}; fairqueue needs noeviction`);
+     throw new Error(`Valkey maxmemory-policy is ${policy}; fairmq needs noeviction`);
    }
 
    const queue = new GroupedQueue(redis, {
@@ -123,15 +125,27 @@ Each step ends in a state you can check.
 
    ```ts
    process.once("SIGTERM", async () => {
-     await worker.stop(); // drainTimeoutMs (25 s) below the orchestrator's grace period
+     await worker.stop(); // drainTimeoutMs (25 s) + 2 s below the orchestrator's grace period
      await Promise.all([blocking.quit(), redis.quit()]);
      process.exit(0);
    });
    ```
 
 6. **Observe.** Export `queue.stats()` every 10–30 s; alert on
-   `oldestAwaitingMs` and on the rate of `counters.dropped`; `deadLetters`
-   is how many dropped items wait in the dead letter set.
+   `oldestAwaitingMs`, on the rate of `counters.dropped` and on `workers`
+   at 0 (no live worker); `deadLetters` is how many dropped items wait in
+   the dead letter set, and `queue.workers()` lists the live workers. With
+   OpenTelemetry, use `fairmq/otel` (install
+   `@opentelemetry/api`): `instrumentQueue(queue, { meter })` in exactly one
+   process per queue, and `combineHooks(workerMetrics(queue, { meter,
+   concurrency }), yourHooks)` in every worker, calling its `dispose()`
+   after `worker.stop()`. Instruments and PromQL alerts:
+   [docs/metrics.md](docs/metrics.md). To follow a message from the request
+   to the handler, wrap each `add` input in `withTrace(input)`
+   (or add through `traceProducer(queue, { tracer })`, which also traces
+   the send as a span) and give the worker `traceHooks(queue, { tracer })`: its hooks through
+   `combineHooks`, and `handler: tracing.wrap(handler)` ("Traces" in the
+   same doc).
 
 The integration is ready when all six steps hold and every item of the
 "Short checklist" in [docs/production.md](docs/production.md) is ticked.
@@ -147,21 +161,27 @@ The integration is ready when all six steps hold and every item of the
 - **Batched writes** (delivery receipts): `createMicroBatcher`, example 4.
 - **Multi-step items** that keep their step: `GroupedDefer` with
   `payload`, example 5.
+- **Charts without Prometheus or OTel**: the `history` queue option and
+  `queue.history()` ([docs/observability.md](docs/observability.md)); with OTel, leave it off.
 - **Burst size**: `burst ≥ ceil(ratePerSecond × 0.01) + 1` ("Sizing the
-  burst" in the README).
+  burst" in [docs/rate-limits.md](docs/rate-limits.md)).
 - **Debugging a stuck item** without reading keys by hand: `queue.get(id)`
   and `queue.list(state, { cursor, limit })`.
 - **One queue is not fast enough** (it runs on one Valkey core, ~58k
-  items/s on a laptop: "Ceiling of one queue" in the README): split it into
+  items/s on a laptop: "Ceiling of one queue" in [docs/benchmarks.md](docs/benchmarks.md)): split it into
   N names on separate instances, the shard picked by a stable hash of the
   group. "Sharding a queue across names" in
   [docs/production.md](docs/production.md).
 - **Inspecting or reprocessing dropped items**: `queue.listDropped`,
   `queue.retryDropped(id)`, `queue.purgeDropped({ olderThanMs })`; "Dead
-  letter queue (DLQ)" in the README.
+  letter queue (DLQ)" in [docs/features.md](docs/features.md).
 - **Stopping a group while its service is down** (a breaker, an
   operator's brake): `queue.pause(group, untilMs?)` / `resume`, or
   `pauseAll` / `resumeAll` for the whole queue; "Pausing a group or the
-  queue" in the README.
-- **What does not exist yet** (priority, cron):
-  "What the queue covers" and "Status" in the README.
+  queue" in [docs/rate-limits.md](docs/rate-limits.md).
+- **Recurring work** (a daily report, a sync every 5 minutes):
+  `queue.schedule(key, { every, item })`, leaving `item.sub` to its default
+  (a subgroup per schedule); a `cron` rule needs `cron-parser` installed.
+  [docs/schedules.md](docs/schedules.md).
+- **What does not exist yet** (priority):
+  [docs/features.md](docs/features.md) and "Status" in the [README](README.md#status).

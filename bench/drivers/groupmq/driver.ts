@@ -1,6 +1,6 @@
 /**
  * GroupMQ (https://github.com/Openpanel-dev/groupmq): per-group FIFO on Redis, one job in flight
- * per `groupId`. The mapping from fairqueue's group and sub, and every setting, are in `README.md`.
+ * per `groupId`. The mapping from FairMQ's group and sub, and every setting, are in `README.md`.
  */
 import { readFileSync } from "node:fs";
 import type { Redis } from "ioredis";
@@ -22,8 +22,8 @@ function packageVersion(): string {
 const SEPARATOR = "|";
 
 /**
- * GroupMQ's group is its FIFO unit. Ordered: one per fairqueue sub (a conversation), with the
- * group kept in front so the handler gets both back. Unordered: one per fairqueue group (a tenant).
+ * GroupMQ's group is its FIFO unit. Ordered: one per FairMQ sub (a conversation), with the
+ * group kept in front so the handler gets both back. Unordered: one per FairMQ group (a tenant).
  */
 export function groupIdFor(item: Pick<BenchItem, "group" | "sub">, ordered: boolean): string {
   return ordered ? `${item.group}${SEPARATOR}${item.sub}` : item.group;

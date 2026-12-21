@@ -14,6 +14,23 @@ import type {
   GroupedListOptions,
 } from "./inspect.js";
 import { connectionTo, loadEverywhere } from "./cluster.js";
+import { GROUP_STATS_BUDGET, toGroupStats, toGroupsWaiting } from "./groups.js";
+import { HISTORY_MAX_MINUTES, historyMinutesOf, rangeArg, toHistory } from "./history.js";
+import type {
+  GroupedHistoryBucket,
+  GroupedHistoryOptions,
+  GroupedHistoryRange,
+} from "./history.js";
+import type { GroupStats, GroupWaiting } from "./groups.js";
+import { itemArgs, scriptArgv, toPoll, untilArg } from "./script-io.js";
+import { GroupedSchedules } from "./schedules.js";
+import type { GroupedRunStart, GroupedScheduleInfo, GroupedScheduleInput } from "./schedules.js";
+import { heartbeatArgs, toWorkerInfos, WORKERS_LIMIT } from "./liveness.js";
+import { toStats } from "./stats.js";
+import type { GroupedQueueStats } from "./stats.js";
+import type { GroupedHeartbeat, GroupedWorkerInfo } from "./liveness.js";
+
+export type { GroupedCounters, GroupedQueueStats } from "./stats.js";
 
 /**
  * A grouped queue: group › subgroup › item. `claim` serves the group waiting longest, only
@@ -34,6 +51,11 @@ export interface GroupedQueueOptions {
    * or `maxAgeMs` (defaults 10000 and 7 days). `false` deletes a dropped item, payload included.
    */
   deadLetter?: GroupedDeadLetterOptions | false;
+  /**
+   * Off by default. On, every settle also counts in a per-minute bucket in Valkey, read by
+   * `history()`: one more write per settle, in the same script.
+   */
+  history?: GroupedHistoryOptions | false;
 }
 
 export interface GroupedItem {
@@ -49,6 +71,10 @@ export interface GroupedItem {
   claimedAt: number;
   /** The owner token of this `claim`: `ack`, `fail` and `extend` require it. */
   token: string;
+  /** The key of the schedule this item is a run of, if any. */
+  schedule?: string;
+  /** The W3C `traceparent` given to `add`, the same on every attempt; absent when none was. */
+  trace?: string;
 }
 
 /** What a `poll` returns: the items and how long to wait for the next ready one. */
@@ -75,6 +101,11 @@ export interface GroupedAddInput {
   delayMs?: number;
   /** Tokens the item spends from the group's bucket (default 1; 0 = already admitted). */
   cost?: number;
+  /**
+   * A W3C `traceparent` (`00-<trace id>-<span id>-<flags>`), handed to the worker as `item.trace`;
+   * `withTrace` from `fairmq/otel` fills it from the active span.
+   */
+  trace?: string;
 }
 
 /** A bucket's throughput: tokens per second and how many it holds. */
@@ -83,50 +114,7 @@ export interface GroupRate {
   burst: number;
 }
 
-/** Counters that only grow, to export as metrics (rate = derivative). */
-export interface GroupedCounters {
-  done: number;
-  dropped: number;
-  /** Failures that went back with an attempt counted. */
-  retried: number;
-  /** Deferrals (`GroupedDefer` without `countAttempt`). */
-  deferred: number;
-  /** Expired leases returned by `reap`. */
-  reaped: number;
-  /** `ack`/`fail` with a stale token: the worker had lost the lease. */
-  stale: number;
-}
-
-export interface GroupedQueueStats {
-  awaiting: number;
-  deferred: number;
-  inflight: number;
-  oldestAwaitingMs: number;
-  groups: number;
-  counters: GroupedCounters;
-  /** Items in the dead letter set now (not a counter: retry, purge and the caps remove them). */
-  deadLetters: number;
-  /** Groups paused now by `pause`, with or without work. */
-  paused: number;
-  /** `pauseAll` is in effect: `claim` hands out nothing. */
-  pausedAll: boolean;
-}
-
-/**
- * A group waiting for its turn, as `groupsWaiting` reports it. `ready`: due and waiting for a
- * worker, for `waitingMs`; `rate-limited`: waiting for its bucket's next token, in `waitingMs`;
- * `paused`: held by `pause`, resuming in `waitingMs` (`-1` = until `resume`).
- */
-export interface GroupWaiting {
-  group: string;
-  waitingMs: number;
-  state: GroupWaitingState;
-}
-
-/** Why a group in `groupsWaiting` has not been served yet. */
-export type GroupWaitingState = "ready" | "rate-limited" | "paused";
-
-type ScriptList = Array<string | number>;
+export type ScriptList = Array<string | number>;
 
 /** The queue's scripts, as `defineGroupedCommands` registers them on a client. */
 export interface GroupedCommands {
@@ -150,6 +138,14 @@ export interface GroupedCommands {
   gqResume(prefix: string, ...args: Array<string>): Promise<number>;
   gqPauseAll(prefix: string, ...args: Array<string>): Promise<number>;
   gqResumeAll(prefix: string): Promise<number>;
+  gqGroupStats(prefix: string, ...args: Array<string>): Promise<Array<number>>;
+  gqWorkers(prefix: string, ...args: Array<string>): Promise<ScriptList>;
+  gqRemoveWorker(prefix: string, ...args: Array<string>): Promise<number>;
+  gqSchedule(prefix: string, ...args: Array<string>): Promise<ScriptList>;
+  gqUnschedule(prefix: string, ...args: Array<string>): Promise<number>;
+  gqStartRun(prefix: string, ...args: Array<string>): Promise<number>;
+  gqListSchedules(prefix: string, ...args: Array<string>): Promise<Array<string>>;
+  gqHistory(prefix: string, ...args: Array<string>): Promise<Array<number>>;
 }
 
 export interface GroupedRedis extends Redis, GroupedCommands {}
@@ -157,20 +153,7 @@ export interface GroupedRedis extends Redis, GroupedCommands {}
 /** A cluster client with the scripts: each queue's keys share one hash tag, so one slot. */
 export interface GroupedCluster extends Cluster, GroupedCommands {}
 
-type ScriptName = keyof typeof SCRIPTS;
-
-type ArgsOf<N extends ScriptName> = Record<(typeof SCRIPTS)[N]["args"][number], string | number>;
-
-function scriptArgv<N extends ScriptName>(
-  name: N,
-  values: ArgsOf<N>,
-  rest: ReadonlyArray<string> = [],
-): Array<string> {
-  const names: ReadonlyArray<keyof ArgsOf<N>> = SCRIPTS[name].args;
-  return [...names.map((key) => String(values[key])), ...rest];
-}
-
-// Past 500 items a chunk saves no CPU per add and only blocks Valkey longer (README, Performance).
+// Past 500 items a chunk saves no CPU per add and only blocks Valkey longer (docs/benchmarks.md, addMany).
 const ADD_MANY_CHUNK = 500;
 
 /** The scripts registered on a client; one client serves every queue. */
@@ -199,6 +182,8 @@ export class GroupedQueue {
   readonly prefix: string;
   private readonly orderedFlag: string;
   private readonly deadCaps: { deadMax: number; deadMaxAgeMs: number };
+  private readonly schedules: GroupedSchedules;
+  private readonly historyMinutes: number;
 
   constructor(
     private readonly redis: GroupedRedis | GroupedCluster,
@@ -207,6 +192,8 @@ export class GroupedQueue {
     this.prefix = `gq:{${options.name}}:`;
     this.orderedFlag = options.ordered ? "1" : "0";
     this.deadCaps = deadCapsOf(options.deadLetter);
+    this.historyMinutes = historyMinutesOf(options.history);
+    this.schedules = new GroupedSchedules(redis, this.prefix, this.orderedFlag);
   }
 
   /** Idempotent by id: an item that already exists is not added again. */
@@ -225,12 +212,14 @@ export class GroupedQueue {
    */
   async addMany(inputs: ReadonlyArray<GroupedAddInput>): Promise<Array<boolean>> {
     const added: Array<boolean> = [];
+    // Validated up front, so a bad item fails the call before any chunk is written.
+    const all = inputs.map((input) => {
+      const a = itemArgs(input);
+      return [a.id, a.group, a.sub, a.payload, String(a.delayMs), String(a.cost), a.trace];
+    });
     // One chunk at a time: two items of a subgroup in different chunks keep their order.
-    for (let start = 0; start < inputs.length; start += ADD_MANY_CHUNK) {
-      const items = inputs.slice(start, start + ADD_MANY_CHUNK).flatMap((input) => {
-        const a = itemArgs(input);
-        return [a.id, a.group, a.sub, a.payload, String(a.delayMs), String(a.cost)];
-      });
+    for (let start = 0; start < all.length; start += ADD_MANY_CHUNK) {
+      const items = all.slice(start, start + ADD_MANY_CHUNK).flat();
       const flags = await this.redis.gqAddMany(
         this.prefix,
         ...scriptArgv("addMany", { ordered: this.orderedFlag }, items),
@@ -269,6 +258,7 @@ export class GroupedQueue {
       token,
       ordered: this.orderedFlag,
       outcome,
+      historyMinutes: this.historyMinutes,
       ...this.dropArgs(drop),
     });
     return (await this.redis.gqAck(this.prefix, ...args)) === 1;
@@ -289,6 +279,7 @@ export class GroupedQueue {
         token,
         outcome,
         want: max,
+        historyMinutes: this.historyMinutes,
         ...this.claimArgs(),
         ...this.dropArgs(drop),
       }),
@@ -315,21 +306,42 @@ export class GroupedQueue {
         delayMs: Math.max(0, Math.round(delayMs)),
         countAttempt: opts.countAttempt ? "1" : "0",
         payload: opts.payload ?? "",
+        historyMinutes: this.historyMinutes,
       }),
     );
     return moved === 1;
   }
 
-  /** Renews every lease at once; returns the ids whose lease was lost. */
-  async extend(leases: ReadonlyArray<GroupedLease>): Promise<Array<string>> {
-    if (leases.length === 0) {
+  /**
+   * Renews every lease at once; returns the ids whose lease was lost.
+   * @param beat @internal The worker's heartbeat, sent by `startGroupedWorker`.
+   */
+  async extend(
+    leases: ReadonlyArray<GroupedLease>,
+    beat?: GroupedHeartbeat,
+  ): Promise<Array<string>> {
+    if (leases.length === 0 && beat === undefined) {
       return [];
     }
     const pairs = leases.flatMap((l) => [l.id, l.token]);
-    return this.redis.gqExtend(
-      this.prefix,
-      ...scriptArgv("extend", { lease: this.options.leaseMs }, pairs),
-    );
+    const args = { lease: this.options.leaseMs, ...heartbeatArgs(beat) };
+    return this.redis.gqExtend(this.prefix, ...scriptArgv("extend", args, pairs));
+  }
+
+  /**
+   * The workers whose last heartbeat is within their staleness window (3 renewals, at least 3 s),
+   * oldest first, at most 1000 (no cursor). Trims the ones past it, so a killed worker leaves on
+   * its own. `startedAt` restarts if a worker was cut off for longer than the window.
+   */
+  async workers(): Promise<Array<GroupedWorkerInfo>> {
+    const args = scriptArgv("workers", { limit: WORKERS_LIMIT });
+    return toWorkerInfos(await this.redis.gqWorkers(this.prefix, ...args));
+  }
+
+  /** Unlists a worker at once, as `stop` does; `false` = it was not listed. */
+  async removeWorker(id: string): Promise<boolean> {
+    const args = scriptArgv("removeWorker", { worker: id });
+    return (await this.redis.gqRemoveWorker(this.prefix, ...args)) === 1;
   }
 
   /**
@@ -345,6 +357,7 @@ export class GroupedQueue {
         max,
         guardMs,
         maxAttempts,
+        historyMinutes: this.historyMinutes,
         ...this.deadCaps,
       }),
     );
@@ -433,33 +446,23 @@ export class GroupedQueue {
   }
 
   async stats(): Promise<GroupedQueueStats> {
-    const [
-      awaiting = 0,
-      deferred = 0,
-      inflight = 0,
-      oldest = 0,
-      groups = 0,
-      done = 0,
-      dropped = 0,
-      retried = 0,
-      deferrals = 0,
-      reaped = 0,
-      stale = 0,
-      deadLetters = 0,
-      paused = 0,
-      pausedAll = 0,
-    ] = await this.redis.gqStats(this.prefix);
-    return {
-      awaiting,
-      deferred,
-      inflight,
-      oldestAwaitingMs: oldest,
-      groups,
-      counters: { done, dropped, retried, deferred: deferrals, reaped, stale },
-      deadLetters,
-      paused,
-      pausedAll: pausedAll === 1,
-    };
+    return toStats(await this.redis.gqStats(this.prefix));
+  }
+
+  /**
+   * The per-minute buckets of the counters from `from` to `to` (epoch ms, both minutes included),
+   * oldest first, a minute without settles as zeros. Without `from`, the last `retentionMinutes`
+   * (7 days without the option); never more than 7 days back nor past now. A reader needs no
+   * `history` option: the processes that settle items write the buckets.
+   */
+  async history(range: GroupedHistoryRange = {}): Promise<Array<GroupedHistoryBucket>> {
+    const args = scriptArgv("history", {
+      fromMs: rangeArg(range.from, "from"),
+      toMs: rangeArg(range.to, "to"),
+      span: this.historyMinutes || HISTORY_MAX_MINUTES,
+      maxSpan: HISTORY_MAX_MINUTES,
+    });
+    return toHistory(await this.redis.gqHistory(this.prefix, ...args));
   }
 
   /**
@@ -486,7 +489,8 @@ export class GroupedQueue {
   /**
    * Puts a dead letter back in the queue as a new arrival, with its payload and attempts reset
    * to 0. `false` = no dead letter with that id. Throws if the id is queued again meanwhile:
-   * `add` is idempotent by id, so the two can't both be in the queue.
+   * `add` is idempotent by id, so the two can't both be in the queue. A schedule's run comes back
+   * with its `schedule` key, but runs as a plain item: it fires no window.
    */
   async retryDropped(id: string): Promise<boolean> {
     const result = await this.redis.gqRetryDropped(
@@ -556,6 +560,33 @@ export class GroupedQueue {
     return (await this.redis.gqResumeAll(this.prefix)) === 1;
   }
 
+  /**
+   * Keeps one run of `item` queued for the next window of `every`; a worker that claims it
+   * queues the following one, once per window, so missed windows fire once. The same key and rule
+   * keep the pending run (safe to call on every start); another rule replaces it. Returns its time.
+   */
+  async schedule(key: string, input: GroupedScheduleInput): Promise<number> {
+    return this.schedules.schedule(key, input);
+  }
+
+  /** Removes the schedule and its pending run; a run whose handler started finishes. `false` = no such schedule. */
+  async unschedule(key: string): Promise<boolean> {
+    return this.schedules.unschedule(key);
+  }
+
+  /** Every schedule, next run first. */
+  async listSchedules(): Promise<Array<GroupedScheduleInfo>> {
+    return this.schedules.list();
+  }
+
+  /**
+   * Fires a claimed run's window (sets the schedule's next run) before its handler runs; for a
+   * plain item, `run`. `startGroupedWorker` calls it; a consumer of its own must too.
+   */
+  async startScheduledRun(item: GroupedItem): Promise<GroupedRunStart> {
+    return this.schedules.start(item);
+  }
+
   /** The item and its state, read in one script against the server's clock; `null` = not in the queue. */
   async get(id: string): Promise<GroupedItemInfo | null> {
     const fields = await this.redis.gqGetItem(this.prefix, ...scriptArgv("getItem", { id }));
@@ -590,6 +621,21 @@ export class GroupedQueue {
   }
 
   /**
+   * One group's backlog and pause state, against Valkey's clock. Reads at most
+   * {@link GROUP_STATS_BUDGET} subgroups, so the cost is bounded however big the group is:
+   * measured worst case (50,000 ready subgroups) is ~0.26 ms median and 0.45 ms p99 on
+   * Valkey 8 (Docker, Apple M5 Pro). Meant for drilling into a tenant on demand.
+   */
+  async groupStats(group: string): Promise<GroupStats> {
+    return toGroupStats(
+      await this.redis.gqGroupStats(
+        this.prefix,
+        ...scriptArgv("groupStats", { group, budget: GROUP_STATS_BUDGET }),
+      ),
+    );
+  }
+
+  /**
    * Up to `n` groups that have waited longest for their turn, longest first: ready groups, then
    * rate-limited ones by their next token. Measures the wait for a turn, not the age of the
    * oldest item; groups with everything in flight or only deferred items are absent.
@@ -600,74 +646,13 @@ export class GroupedQueue {
     if (!(want >= 1)) {
       return [];
     }
-    const flat = await this.redis.gqGroupsWaiting(
-      this.prefix,
-      ...scriptArgv("groupsWaiting", { n: want }),
+    return toGroupsWaiting(
+      await this.redis.gqGroupsWaiting(this.prefix, ...scriptArgv("groupsWaiting", { n: want })),
     );
-    const out: Array<GroupWaiting> = [];
-    for (let i = 0; i + 2 < flat.length; i += 3) {
-      out.push({
-        group: String(flat[i]),
-        waitingMs: Number(flat[i + 1]),
-        state: toWaitingState(flat[i + 2]),
-      });
-    }
-    return out;
   }
 
   /** The zset that wakes this queue's idle workers (`BZPOPMIN`). */
   get wakeKey(): string {
     return `${this.prefix}wake`;
   }
-}
-
-function untilArg(untilMs: number | undefined): string {
-  if (untilMs === undefined) {
-    return "";
-  }
-  if (!Number.isFinite(untilMs)) {
-    throw new RangeError(`pause needs a finite untilMs in epoch ms (got ${untilMs})`);
-  }
-  return String(Math.ceil(untilMs));
-}
-
-const WAITING_STATES: ReadonlySet<string> = new Set(["ready", "rate-limited", "paused"]);
-
-function toWaitingState(value: unknown): GroupWaitingState {
-  const state = String(value);
-  // SAFETY: checked against the set of state names just above.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY above
-  return WAITING_STATES.has(state) ? (state as GroupWaitingState) : "ready";
-}
-
-function itemArgs(input: GroupedAddInput) {
-  return {
-    id: input.id,
-    group: input.group,
-    sub: input.sub,
-    payload: input.payload,
-    delayMs: Math.max(0, Math.round(input.delayMs ?? 0)),
-    cost: input.cost ?? 1,
-  };
-}
-
-const FIELDS_PER_ITEM = 8;
-
-function toPoll(flat: ScriptList): GroupedPoll {
-  const [waitMs = -1, now = 0, ...fields] = flat;
-  const items: Array<GroupedItem> = [];
-  for (let i = 0; i + FIELDS_PER_ITEM - 1 < fields.length; i += FIELDS_PER_ITEM) {
-    items.push({
-      id: String(fields[i]),
-      payload: String(fields[i + 1]),
-      group: String(fields[i + 2]),
-      sub: String(fields[i + 3]),
-      attempts: Number(fields[i + 4]),
-      enqueuedAt: Number(fields[i + 5]),
-      readyAt: Number(fields[i + 6]),
-      claimedAt: Number(now),
-      token: String(fields[i + 7]),
-    });
-  }
-  return { items, waitMs: Number(waitMs) };
 }

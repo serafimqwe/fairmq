@@ -1,15 +1,17 @@
-# Valkey, the worker processes and the orchestrator, each on its own cores (fairness rule 3).
+# The server, the worker processes and the orchestrator, each on its own cores (fairness rule 3).
 # The defaults suit an 8-core laptop; on the reference machine, set the cpusets in the environment.
 #   BENCH_GIT_SHA=$(git rev-parse HEAD) docker compose -f bench/compose.yml run --rm bench [--rounds 5 …]
+#   docker compose --env-file bench/servers/redis7.env -f bench/compose.yml …   (another server)
 # Docker on macOS runs in a VM: `cpuset` pins to the VM's vCPUs, so pinning there is best-effort.
-name: fairqueue-bench
+name: fairmq-bench
 
 services:
-  valkey:
-    # valkey/valkey:8-alpine, pinned by digest so every session runs the same server.
-    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
-    command:
-      - valkey-server
+  # The server under test, from servers/<name>.env (`--env-file`); without one, Valkey 8. Every server
+  # runs its binary directly (no image entrypoint), so Redis 8 loads none of its bundled modules.
+  server:
+    image: ${BENCH_SERVER_IMAGE:-valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f}
+    entrypoint:
+      - ${BENCH_SERVER_BIN:-valkey-server}
       - --maxmemory
       - ${BENCH_VALKEY_MAXMEMORY:-4gb}
       - --maxmemory-policy
@@ -22,19 +24,19 @@ services:
     ports:
       - 127.0.0.1:${BENCH_VALKEY_PORT:-6390}:6379
     healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
+      test: ["CMD", "${BENCH_SERVER_CLI:-valkey-cli}", "ping"]
       interval: 1s
       retries: 30
 
-  # valkey-benchmark on Valkey's network and cores, before the session (#9). The flags and the 3 runs
-  # must match CALIBRATION_ARGS and CALIBRATION_RUNS in lib/calibration.ts (a test checks).
+  # The server's benchmark tool on its network and cores, before the session (#9). The flags and the 3
+  # runs must match CALIBRATION_ARGS and CALIBRATION_RUNS in lib/calibration.ts (a test checks).
   calibrate:
-    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
+    image: ${BENCH_SERVER_IMAGE:-valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f}
     profiles: [bench]
     depends_on:
-      valkey:
+      server:
         condition: service_healthy
-    network_mode: service:valkey
+    network_mode: service:server
     cpuset: ${BENCH_VALKEY_CPUS:-0-1}
     volumes:
       - calibration:/calibration
@@ -42,29 +44,30 @@ services:
       - sh
       - -c
       - >-
-        rm -f /calibration/valkey-benchmark.txt &&
+        rm -f /calibration/benchmark.txt &&
         for run in 1 2 3; do
-        valkey-benchmark -h 127.0.0.1 -p 6379 -t set,get -n 1000000 -P 16 -c 50 -d 3 -r 100000 --seed 1 -q || exit 1;
-        done > /calibration/valkey-benchmark.tmp &&
-        mv /calibration/valkey-benchmark.tmp /calibration/valkey-benchmark.txt
+        ${BENCH_SERVER_BENCHMARK:-valkey-benchmark} -h 127.0.0.1 -p 6379 -t set,get -n 1000000 -P 16 -c 50 -d 3 -r 100000 --seed 1 -q || exit 1;
+        done > /calibration/benchmark.tmp &&
+        mv /calibration/benchmark.tmp /calibration/benchmark.txt
 
   bench:
     # node:22-bookworm-slim, pinned by digest; Debian ships `taskset`, which pins the workers.
     image: node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
     profiles: [bench]
     depends_on:
-      valkey:
+      server:
         condition: service_healthy
       calibrate:
         condition: service_completed_successfully
     cpuset: ${BENCH_CLIENT_CPUS:-2-7}
     working_dir: /repo
     environment:
-      REDIS_URL: redis://valkey:6379
+      REDIS_URL: redis://server:6379
+      BENCH_SERVER: ${BENCH_SERVER:-valkey8}
       BENCH_VALKEY_CPUS: ${BENCH_VALKEY_CPUS:-0-1}
       BENCH_WORKER_CPUS: ${BENCH_WORKER_CPUS:-2-5}
       BENCH_ORCHESTRATOR_CPUS: ${BENCH_ORCHESTRATOR_CPUS:-6-7}
-      BENCH_CALIBRATION_FILE: /calibration/valkey-benchmark.txt
+      BENCH_CALIBRATION_FILE: /calibration/benchmark.txt
       # The calibration baseline's key; a container's own hostname changes every run.
       BENCH_MACHINE: ${BENCH_MACHINE:-}
       # The image has no git, and a worktree's .git points outside the mount.
@@ -84,7 +87,7 @@ services:
     entrypoint:
       - sh
       - -c
-      - corepack enable && pnpm install --frozen-lockfile --filter fairqueue-bench... && pnpm --filter fairqueue-bench bench "$@"
+      - corepack enable && pnpm install --frozen-lockfile --filter fairmq-bench... && pnpm --filter fairmq-bench bench "$@"
       - bench
 
 volumes:

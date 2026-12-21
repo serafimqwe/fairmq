@@ -27,7 +27,7 @@ export interface GroupedItemPage {
 export const ITEM_STATES: ReadonlySet<string> = new Set(["awaiting", "deferred", "inflight"]);
 const LIST_DEFAULT_LIMIT = 100;
 const LIST_MAX_LIMIT = 1000;
-const FIELDS_PER_INFO = 9;
+const FIELDS_PER_INFO = 10;
 
 export function checkedLimit(value: number | undefined, method: string): number {
   const limit = value ?? LIST_DEFAULT_LIMIT;
@@ -54,7 +54,8 @@ export function toItemInfos(flat: Array<string>): Array<GroupedItemInfo> {
   const items: Array<GroupedItemInfo> = [];
   for (let i = 0; i + FIELDS_PER_INFO - 1 < flat.length; i += FIELDS_PER_INFO) {
     const lease = flat[i + 8];
-    items.push({
+    const trace = flat[i + 9] ?? "";
+    const item: GroupedItemInfo = {
       id: String(flat[i]),
       payload: String(flat[i + 1]),
       group: String(flat[i + 2]),
@@ -66,7 +67,11 @@ export function toItemInfos(flat: Array<string>): Array<GroupedItemInfo> {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY above
       state: flat[i + 7] as GroupedItemState,
       leaseEndsAt: lease === undefined || lease === "" ? null : Number(lease),
-    });
+    };
+    if (trace !== "") {
+      item.trace = trace;
+    }
+    items.push(item);
   }
   return items;
 }

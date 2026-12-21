@@ -12,9 +12,11 @@
 --- @arg dropError
 --- @arg deadMax
 --- @arg deadMaxAgeMs
+--- @arg historyMinutes
 
 -- Returns the `ack` result, then what `claim` returns.
 -- One `TIME` for both halves: they run at the same instant, and each call costs CPU per item.
+historyMinutes = tonumber(ARG.historyMinutes)
 local fine = fineNowMs()
 local dead = deadArgs(ARG.dropReason, ARG.dropError, ARG.deadMax, ARG.deadMaxAgeMs)
 local acked = ack(ARG.id, ARG.token, ARG.ordered, ARG.outcome, math.floor(fine), dead)

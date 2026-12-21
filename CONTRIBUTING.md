@@ -1,6 +1,6 @@
-# Contributing to fairqueue
+# Contributing to FairMQ
 
-Thanks for your interest in fairqueue! This guide covers how to set up the
+Thanks for your interest in FairMQ! This guide covers how to set up the
 repo, run the tests, and send a pull request. Everyone taking part is
 expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -10,11 +10,13 @@ You need Node 22+, pnpm (the version pinned in `package.json`, via
 `corepack enable`), and Docker for the tests.
 
 ```bash
-git clone https://github.com/serafimqwe/fairqueue.git
-cd fairqueue
+git clone https://github.com/serafimqwe/fairmq.git
+cd fairmq
 pnpm install
 pnpm typecheck
-pnpm test
+pnpm test    # starts a Valkey via Testcontainers: needs Docker
+pnpm lua     # builds and checks src/lua/ and regenerates src/generated/scripts.ts
+pnpm build   # fails if the generated file is stale
 ```
 
 The tests start a throwaway Valkey through Testcontainers, so Docker must be
@@ -77,10 +79,19 @@ line, two at most; when a comment explains _what_, rename instead.
 
 ### Changing a Lua script
 
-Each operation is one atomic Lua script. After editing `src/lua/`, run
-`pnpm lua`: it checks every script (Lua 5.1 syntax, no stray globals, every
-declared argument used) and regenerates `src/generated/scripts.ts`. Commit
-both. [`src/lua/README.md`](src/lua/README.md) describes the key model.
+Each operation is one atomic Lua script. The scripts are `.lua` files in
+`src/lua/`, one per command, with the shared functions in `src/lua/lib/`.
+Each one's header declares its arguments by name (`--- @arg id`), and the TS
+builds ARGV from that same declaration: swapping the position of two
+arguments does not compile.
+
+After editing `src/lua/`, run `pnpm lua`: it parses each script as Lua 5.1
+and rejects any global that is not part of the Valkey API, any argument that
+is undeclared or never read, and `ARGV` read by position, then regenerates
+`src/generated/scripts.ts`. Commit both. `loadGroupedScripts(redis)` does
+`SCRIPT LOAD` of all of them at startup, so a script the server rejects
+fails there and not on the first item. Details and the key model in
+[`src/lua/README.md`](src/lua/README.md).
 
 If a change alters the key layout in Valkey (a new key, a field that means
 something else), say so in the pull request. A deploy then needs the queue
@@ -88,7 +99,8 @@ drained first, and the release notes must say it.
 
 ## Pull request guidelines
 
-- Branch from `main` and open the pull request against `main`.
+- Branch from `next` and open the pull request against `next`, the
+  integration branch. `next` is released to `main` with a merge commit.
 - **New feature:** open an issue first so we can agree on the API before
   you write it. Add tests.
 - **Bug fix:** reference the issue in the title (`fix: ... (fix #123)`),
@@ -119,7 +131,7 @@ docs in English too.
 
 ### Think before adding a dependency or an option
 
-fairqueue's only runtime dependency is `ioredis`, as a peer. A new runtime
+FairMQ's only runtime dependency is `ioredis`, as a peer. A new runtime
 dependency needs a strong reason. Before adding an option, check whether the
 problem can be solved with a better default or with the options that
 already exist.
