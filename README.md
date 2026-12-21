@@ -181,7 +181,7 @@ per-tenant, rate-limited, and ordered in places.
 
 ## Status
 
-**Beta** (`0.1.0-beta.2`). Runs behind flags in production. <!-- x-release-please-version -->
+**Beta** (`0.1.0-beta.3`). Runs behind flags in production. <!-- x-release-please-version -->
 The API can still change in a minor version. Before you depend on it, read
 [Going to production](docs/production.md) and
 [Where to host Valkey](docs/hosting.md). What changes between versions is

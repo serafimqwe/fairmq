@@ -1,6 +1,6 @@
 {
   "name": "fairmq",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "description": "Grouped job queue on Valkey/Redis: fair rotation between groups, ordering per subgroup, and a per-group rate limit at admission.",
   "keywords": [
     "fair-queue",
