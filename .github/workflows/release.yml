@@ -65,12 +65,3 @@ jobs:
           # A prerelease (0.2.0-beta.1) goes to the "beta" dist-tag, a release to "latest".
           case "$VERSION" in *-*) tag=beta ;; *) tag=latest ;; esac
           npm publish --access public --tag "$tag"
-
-  docs:
-    needs: [release-please, publish]
-    if: needs.release-please.outputs.created == 'true'
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/docs.yml # zizmor: ignore[self-repository]
