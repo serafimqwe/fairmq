@@ -13,7 +13,7 @@
     "fairmq": "workspace:*",
     "groupmq": "1.1.0",
     "hdr-histogram-js": "3.0.1",
-    "ioredis": "5.10.1",
+    "ioredis": "6.2.0",
     "tsx": "4.23.16"
   }
 }
