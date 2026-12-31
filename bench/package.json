@@ -9,7 +9,7 @@
     "servers": "tsx servers.ts"
   },
   "dependencies": {
-    "bullmq": "6.7.15",
+    "bullmq": "6.9.1",
     "fairmq": "workspace:*",
     "groupmq": "1.1.0",
     "hdr-histogram-js": "3.0.1",
